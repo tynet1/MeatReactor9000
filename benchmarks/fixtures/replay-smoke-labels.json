@@ -1,0 +1,18 @@
+[
+  {
+    "observation_id": "obs-001",
+    "status": "normal"
+  },
+  {
+    "observation_id": "obs-002",
+    "status": "attention"
+  },
+  {
+    "observation_id": "obs-003",
+    "status": "unknown"
+  },
+  {
+    "observation_id": "obs-004",
+    "status": "normal"
+  }
+]
