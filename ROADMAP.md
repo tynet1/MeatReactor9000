@@ -1,0 +1,12 @@
+# Roadmap
+
+- v0.1: Verify current game API and build a read-only adapter with fixtures.
+- v0.2: Record observations and display game telemetry.
+- v0.3: Compare read-only model assessments using replayed observations.
+- v0.4: Evaluate permitted game-only interactions in a sandbox.
+- v0.5: Reproducible scenarios, scoring and budget controls.
+- v0.6: Multi-provider competition.
+- v0.7: Public leaderboard with methodology.
+- v1.0: The Spicy Rock Invitational.
+
+Each milestone requires tests and documented limitations. Do not assume the game supports headless execution, deterministic saves or full API coverage.
