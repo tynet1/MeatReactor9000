@@ -1,0 +1,43 @@
+{
+  "note": "Made-up values for testing the client. Not captured from the game and not realistic. Each frame overrides 'base'. The decimal comma is deliberate.",
+  "base": {
+    "GAME_VERSION": "SYNTHETIC-1",
+    "GAME_DIFFICULTY": "1",
+    "TIME_STAMP": "1000",
+    "TIME": "08:00",
+    "TIME_DAY": "1",
+    "GAME_SIM_SPEED": "1",
+    "CORE_TEMP": "300.0",
+    "CORE_PRESSURE": "150.0",
+    "CORE_INTEGRITY": "100",
+    "CORE_WEAR": "0.5",
+    "RODS_POS_ACTUAL": "50.0",
+    "ALARMS_ACTIVE": "",
+    "POWER_DEMAND_MW": "100",
+    "GENERATOR_0_KW": "40000",
+    "GENERATOR_1_KW": "0",
+    "GENERATOR_2_KW": "null",
+    "GENERATOR_0_BREAKER": "False",
+    "GENERATOR_1_BREAKER": "True",
+    "GENERATOR_2_BREAKER": "null"
+  },
+  "frames": [
+    {},
+    {
+      "TIME_STAMP": "1001",
+      "TIME": "08:01",
+      "CORE_TEMP": "301.5"
+    },
+    {
+      "TIME_STAMP": "1002",
+      "TIME": "08:02",
+      "CORE_TEMP": "303,0"
+    },
+    {
+      "TIME_STAMP": "1003",
+      "TIME": "08:03",
+      "CORE_TEMP": "304.5",
+      "ALARMS_ACTIVE": "SAMPLE_ALARM"
+    }
+  ]
+}
