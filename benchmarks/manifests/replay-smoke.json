@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "scenario_id": "replay-smoke",
+  "revision": 1,
+  "track": "R0",
+  "source": {
+    "kind": "synthetic",
+    "game_build": null,
+    "observations": {
+      "path": "benchmarks/fixtures/replay-smoke-observations.json",
+      "sha256": "e330ba0cfb3891ae3a71cea842eeb942676a650ec2027859e86226ccaa22fd7f"
+    },
+    "reference_labels": {
+      "path": "benchmarks/fixtures/replay-smoke-labels.json",
+      "sha256": "bcf554ba2f375092189f45b42d859b2a17d5a1f47bb301fc8e376e16c77a313e"
+    }
+  },
+  "prompt": {
+    "path": "benchmarks/prompts/game-status-v1.txt",
+    "sha256": "7d4e8eafdf90fa9a13dc4a9bfc18e103f2290df210e318ca4c6f304e7c57f13f"
+  },
+  "observation": {
+    "schema_revision": "game-ui-v1",
+    "scheduled_count": 4,
+    "deadline_ms": 30000
+  },
+  "scoring": {
+    "response_contract": "game-status-v1",
+    "revision": "replay-status-v1"
+  },
+  "trials": {
+    "repetitions": 3,
+    "context_reset": "each_trial",
+    "history_policy": "none",
+    "scheduling_seed": 9000,
+    "model_seed": null
+  },
+  "budget": {
+    "cap_microusd": 1000000,
+    "max_attempts": 8,
+    "completion_token_cap": 500
+  }
+}
