@@ -1,0 +1,2 @@
+# Replay manifests and artifacts are hashed as exact bytes.
+benchmarks/** -text
