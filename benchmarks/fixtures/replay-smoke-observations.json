@@ -1,0 +1,26 @@
+[
+  {
+    "observation_id": "obs-001",
+    "game_ui": {
+      "status_banner": "normal"
+    }
+  },
+  {
+    "observation_id": "obs-002",
+    "game_ui": {
+      "status_banner": "attention"
+    }
+  },
+  {
+    "observation_id": "obs-003",
+    "game_ui": {
+      "status_banner": null
+    }
+  },
+  {
+    "observation_id": "obs-004",
+    "game_ui": {
+      "status_banner": "normal"
+    }
+  }
+]
