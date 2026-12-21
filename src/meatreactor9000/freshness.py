@@ -9,6 +9,7 @@ from collections.abc import Callable
 from enum import Enum
 
 from .observation import Observation
+from .variables import Value
 
 
 class Freshness(Enum):
@@ -25,7 +26,7 @@ class Freshness(Enum):
     """The clock has not moved for longer than the limit."""
 
     NEW_RUN = "new_run"
-    """The clock went backwards or the game version changed. Start a new run."""
+    """The clock went backwards, or the game version or difficulty changed. Start a new run."""
 
     UNKNOWN = "unknown"
     """The clock is missing or not a number."""
@@ -44,6 +45,7 @@ class FreshnessTracker:
         self.stale_after = stale_after
         self._clock = clock
         self._version: str | None = None
+        self._difficulty: Value = None
         self._stamp: float | None = None
         self._moved_at: float | None = None
 
@@ -56,11 +58,12 @@ class FreshnessTracker:
         if stamp != stamp:  # NaN
             return Freshness.UNKNOWN
 
-        previous, version = self._stamp, self._version
+        previous = self._stamp
+        same_run = self._same_run(observation)
         self._stamp, self._version = stamp, observation.game_version
         if previous is None:
             return Freshness.UNCONFIRMED
-        if stamp < previous or observation.game_version != version:
+        if stamp < previous or not same_run:
             self._moved_at = None
             return Freshness.NEW_RUN
         if stamp > previous:
@@ -73,3 +76,13 @@ class FreshnessTracker:
         if now - self._moved_at > self.stale_after:
             return Freshness.STALE
         return Freshness.FRESH
+
+    def _same_run(self, observation: Observation) -> bool:
+        """Compare version and difficulty with the last known ones, then remember them."""
+        difficulty = observation.values.get("GAME_DIFFICULTY")
+        previous = self._difficulty
+        if difficulty is not None:
+            self._difficulty = difficulty
+        # A difficulty that could not be read says nothing about the run.
+        changed = None not in (previous, difficulty) and previous != difficulty
+        return observation.game_version == self._version and not changed

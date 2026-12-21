@@ -41,3 +41,16 @@ class Observation:
             "raw": self.raw,
             "problems": self.problems,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Observation":
+        """Rebuild an observation from `to_dict` output."""
+        if data["schema_revision"] != SCHEMA_REVISION:
+            raise ValueError(f"unsupported observation format: {data['schema_revision']!r}")
+        return cls(
+            datetime.fromisoformat(data["captured_at"]),
+            data["game_version"],
+            data["values"],
+            data["raw"],
+            data["problems"],
+        )

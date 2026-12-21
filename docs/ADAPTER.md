@@ -36,7 +36,7 @@ One JSON object per reading:
 
 The variables read are listed in `src/meatreactor9000/variables.py`. A `GENERATOR_n_BREAKER` value of true means the breaker is **open**.
 
-This is raw telemetry, not the `game-ui-v1` replay format proposed for issue #4. Using recordings in a benchmark will need a conversion step or a new schema revision there.
+This is raw telemetry, not the `game-ui-v1` replay format proposed for issue #4. See the [recording and replay proposal](TELEMETRY.md) for how the two could meet.
 
 ## Freshness
 
@@ -48,7 +48,7 @@ A successful read does not prove the game is running, so `FreshnessTracker` watc
 | `unconfirmed` | No movement seen yet; always the first result |
 | `paused` | `GAME_SIM_SPEED` is 0 |
 | `stale` | The clock has not moved within the limit |
-| `new_run` | The clock went backwards or the version changed, for example after loading a save |
+| `new_run` | The clock went backwards or the version or difficulty changed, for example after loading a save |
 | `unknown` | The clock is missing or not a number |
 
 ## Safety

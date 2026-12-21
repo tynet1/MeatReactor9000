@@ -21,9 +21,9 @@ def clock():
 def check(clock):
     tracker = FreshnessTracker(stale_after=10, clock=clock)
 
-    def check(stamp, at=0.0, speed=1.0, version="V1"):
+    def check(stamp, at=0.0, speed=1.0, version="V1", difficulty=1):
         clock.now = at
-        values = {"TIME_STAMP": stamp, "GAME_SIM_SPEED": speed}
+        values = {"TIME_STAMP": stamp, "GAME_SIM_SPEED": speed, "GAME_DIFFICULTY": difficulty}
         return tracker.check(Observation(datetime.now(timezone.utc), version, values, {}, {}))
 
     return check
@@ -60,6 +60,12 @@ def test_loading_a_save_starts_a_new_run(check):
 def test_version_change_starts_a_new_run(check):
     check("100", 0)
     assert check("101", 1, version="V2") is Freshness.NEW_RUN
+
+
+def test_difficulty_change_starts_a_new_run(check):
+    check("100", 0)
+    assert check("101", 1, difficulty=None) is Freshness.FRESH
+    assert check("102", 2, difficulty=2) is Freshness.NEW_RUN
 
 
 @pytest.mark.parametrize("stamp", [None, "yesterday", "nan"])
