@@ -29,7 +29,7 @@ Started in game from the tablet: Status, then "Start webserver". The developer c
 - **Address:** the developer's 2023 page says port 8080. Current community clients use `http://localhost:8785`. Make it configurable and default to 8785.
 - **Read one:** `GET /?variable=CORE_TEMP` returns plain text.
 - **Read many:** `GET /?variable=WEBSERVER_BATCH_GET&value=<patterns>` returns JSON with a `values` object. Patterns are comma-separated and accept `*`.
-- **List variables:** `WEBSERVER_LIST_VARIABLES` and `WEBSERVER_VIEW_VARIABLES` are reported by a [Steam user](https://steamcommunity.com/app/1428420/discussions/6/4027969835239457287/).
+- **List variables:** `WEBSERVER_LIST_VARIABLES` and `WEBSERVER_VIEW_VARIABLES` are reported by a [Steam user](https://steamcommunity.com/app/1428420/discussions/6/4027969835239457287/). NuCon uses the first one and also names `WEBSERVER_LIST_VARIABLES_JSON`.
 - **Write:** `POST /?variable=NAME&value=VALUE` with an empty body, as used by auto_nuke. **Out of scope for the read-only adapter**, which must only ever send GET.
 
 ### Coverage
@@ -55,15 +55,15 @@ No profit or money variable turned up in the sources read. `BENCHMARKS.md` propo
 
 | Project | Language | License | Last commit seen | Notes |
 |---|---|---|---|---|
-| [NuCon](https://git.dominik-roth.eu/dodox/nucon) | Python | None found on its repository page | 2026-03-15 | Reads and writes. States compatibility with V 2.2.25.213, which predates the November update. Includes a learned simulator. Source not reviewed: the host is blocked from the research environment. |
+| [NuCon](https://git.dominik-roth.eu/dodox/nucon) | Python | MIT, declared in `pyproject.toml` only; no license file | 2026-03-15 | Reads and writes, defaults to port 8785, supports batch reads. States compatibility with V 2.2.25.213, which predates the November update. Its requests set no timeout. Includes a simulator that needs a trained model. |
 | [LibNuclearesWeb](https://github.com/ggppjj/LibNuclearesWeb) | C# | MIT | 2025-05-26 | Self-described work in progress. References about 46 variable names and fetches one per request. |
 | [nuclearesOA-API](https://github.com/Marcinosky/nuclearesOA-API) | Python | No license file | 2025-09-14 | Forwards a full batch read to a cloud API for a GPT assistant. Its `variables.json` is a good reference for names. |
 | [auto_nuke](https://github.com/Eden7600/auto_nuke) (new lead) | Elixir | No license file | 2026-12-12 | Plays the game automatically. The most current evidence of how the API behaves. |
 | [nucleares-eva-dashboard](https://github.com/chenshaoju/nucleares-eva-dashboard) (new lead) | TypeScript | MIT | 2026-12-17 | Read-only, polls a batch read every second. Includes a mock webserver and a sample feed. |
 
-Without a license there is no permission to reuse code, so treat NuCon, nuclearesOA-API and auto_nuke as references only. The MIT dashboard is the best place to borrow from. Its sample feed is demo data, so our test fixtures should come from a real capture.
+Without a license there is no permission to reuse code, so treat nuclearesOA-API and auto_nuke as references only. NuCon and the MIT dashboard are the best places to borrow from, keeping their attribution. Ask NuCon's author to add a license file before copying a substantial part of it. The dashboard's sample feed is demo data, so our test fixtures should come from a real capture.
 
-The read path is a couple of GET requests, so a dependency would save little and add a compatibility risk.
+NuCon is the closest fit and the fallback if our own client proves harder than expected. We still prefer our own because the read path is a couple of GET requests, a client with no write code cannot change the game by accident, and we need timeouts and freshness checks that NuCon lacks.
 
 ## Reproducibility
 
