@@ -16,7 +16,8 @@ Keep synthetic, recorded and live results separate. A replay score is not an aut
 Each immutable scenario revision defines the experiment, rather than embedding provider-specific configuration. See [example](benchmarks/manifests/replay-smoke.json) and [schema](benchmarks/manifest.schema.json).
 
 - `schema_version` identifies the manifest format; `scenario_id` and `revision` identify the scenario.
-- `source.kind` distinguishes synthetic fixtures, recorded replays and (when supported) live game saves. Record exact game build for recorded/live runs; for synthetic fixtures use null. Store artifact paths relative to the benchmark root and SHA-256 hashes of the exact bytes; reject missing/mismatched artifacts before starting. Do not publish proprietary game saves without permission.
+- `source.kind` distinguishes synthetic fixtures, recorded replays and (when supported) live game saves. Record exact game build for recorded/live runs; for synthetic fixtures use null. Store artifact paths relative to the repository root and SHA-256 hashes of the exact bytes; reject missing/mismatched artifacts, path traversal, and paths resolving outside the repository before starting. The v1 schema supports only R0; live-game manifests require a later schema revision. Do not publish proprietary game saves without permission.
+- `prompt` pins the exact task instructions by artifact path and SHA-256.
 - `observation` specifies schema revision, ordered sample count, and shared response deadline. R0 uses the identical ordered observations and reference labels for every competitor.
 - `scoring` pins the response contract and scoring revision.
 - `trials` declares repetitions, context-reset policy and optional seed.
@@ -28,7 +29,7 @@ Freeze the canonical manifest bytes, observation artifact, reference labels, pro
 
 1. Preflight: verify artifact hashes, supported schema versions, provider configuration, pricing snapshot, budget, and response contract. Live track additionally verifies identical starting game state; it cannot reuse a replay result.
 2. Register a unique run ID and trial number before making requests. Record benchmark cohort ID, provider, exact model/version returned by provider when available, inference parameters (including reasoning mode), prompt hash, software commit, UTC start time, host details and source game build. Unsupported or unknown metadata is explicitly null; do not imply determinism.
-3. Present the same observations in the same order with the same task instructions and deadline. Reset model context at the start of each trial; any within-trial history policy must be identical and pinned. Provider-specific message wrappers are permitted but record them. No model gets a larger task-information budget or access to reference labels.
+3. Present the same observations in the same order with the same task instructions and deadline. Reset model context at the start of each trial; any within-trial history policy must be identical and pinned. Provider-specific message wrappers are permitted but record them. The smoke manifest uses no within-trial history: each request gets only the pinned prompt and that observation. No model gets a larger task-information budget or access to reference labels.
 4. Request a structured observation assessment; validate it against the contract. R0 never invokes writable controls. Use monotonic time to enforce deadlines independently of wall-clock timestamps. Late replies cannot replace timed-out answers. No retries on invalid answers; bounded retries for transient transport errors may only occur inside the original deadline and budgets. Charge every attempt.
 5. Append each event, finalize a run summary even when interrupted, and retain the original event log. Never silently omit a failed or expensive trial.
 6. Replay the scorer offline against saved responses and reference labels; this must not require another model call.
@@ -93,5 +94,7 @@ Keep both an all-eligible-runs summary (failures retained) and an explicitly lab
 - [ ] Issues #2/#3: implement artifact verification, replay runner, scorer, event schemas/validation, price snapshot and budget ledger; unit-test wrong/invalid/missing responses, timeouts, unresolved charges and stop conditions.
 - [ ] Issue #1: confirm actual game API capabilities and artifact format without assuming writable controls.
 - [ ] First pilot: validate the implementation on synthetic data without paid calls; then run two providers with a separately approved budget.
+
+The smoke fixture is deliberately trivial (four synthetic UI-status observations) for wiring validation, not a measure of intelligence. Its proposed per-run cap is $1 and is not authorization to spend.
 
 This is a proposed specification, not a working runner. All numeric defaults and the categorical first benchmark are design choices for review. No live game or paid API calls are needed to review this protocol.
