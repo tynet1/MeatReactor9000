@@ -10,7 +10,7 @@ Compare AI agents on identical game saves, measuring in-game objectives, reliabi
 
 ## Status
 
-Planning phase. No working game integration yet.
+The [read-only game client](docs/ADAPTER.md) works against a fake server with made-up data. It has not been tested against the running game yet.
 
 ## Scope
 

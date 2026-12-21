@@ -1,6 +1,6 @@
 # Roadmap
 
-- v0.1: Verify current game API and build a read-only adapter with fixtures.
+- v0.1: Verify current game API and build a read-only adapter with fixtures. *Adapter built against a fake server; still needs checking against the running game.*
 - v0.2: Record observations and display game telemetry.
 - v0.3: Compare read-only model assessments using replayed observations.
 - v0.4: Evaluate permitted game-only interactions in a sandbox.
