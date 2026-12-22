@@ -60,7 +60,7 @@ The alternative was to keep them labeled `unknown`. That would mix two meanings:
 
 ### Sampling unit
 
-Readings seconds apart are strongly correlated, so treat each `recording_id` as one cluster when computing intervals. Ten independent recordings are needed for an interval under the current protocol. Recordings of the same save are not independent, since a reload repeats almost exactly (see the [live results](../RESEARCH.md#live-results)), and neither are files split by `reads_failed`.
+Readings seconds apart are strongly correlated, so treat each `recording_id` as one cluster when computing intervals. Ten independent recordings are needed for an interval under the current protocol. Recordings of the same save are not independent, since a reload stays close to the original run (see the [live results](../RESEARCH.md#live-results)), and neither are files split by `reads_failed`.
 
 ### Manifest changes needed
 

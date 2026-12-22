@@ -9,7 +9,7 @@ Findings come from published pages and from reading other projects' source, exce
 - The game has a built-in local webserver that returns plant state over HTTP, including a batch read that returns many variables in one request. That is enough to design a read-only adapter.
 - Recommendation: write a small HTTP client of our own in Python instead of depending on an existing library.
 - Use a difficulty below Advanced for the first benchmarks. Another project reports that Advanced randomizes part of the core model.
-- A reloaded save repeated almost exactly with the reactor shut down. Whether a running reactor does is unknown, and is the main open risk.
+- A reloaded save gives a near-identical start, not an exact replay. With the reactor running, two loads stayed close but drifted slightly apart, so live comparisons need repeated trials.
 
 ## Game
 
@@ -82,7 +82,7 @@ The [game's license agreement](https://store.steampowered.com//eula/1428420_eula
 
 ## Live results
 
-Checked on 2026-12-22 with this project's client, using GET requests only, from another computer on the same private network.
+Checked on 2026-12-22 with this project's client, from another computer on the same private network.
 
 | Question | Result |
 |---|---|
@@ -113,10 +113,41 @@ The batch was read with name prefixes, not a bare `*`, to avoid matching `FUN_IS
 - Core temperature matched at all 19 points. Core pressure matched at 18; the one difference fits readings landing at slightly different moments, and it was gone a minute later.
 - The same alarm appeared at the same game time in both runs.
 
-This is one pair of runs with little happening. It does not show that a running reactor, longer stretches, changing demand or weather, or Advanced difficulty would repeat.
+**For a running reactor, closely but not exactly.** A save making about 24 MW, with demand at 20 MW throughout, was loaded twice and left alone. 325 variables were compared at the first reading of each game minute, over 31 readings (13:12 to 13:42, about 5 real minutes).
+
+- 286 variables matched every time, but 283 of those never changed. The other 39 differed at least once.
+- The runs tracked closely for about four real minutes. Then the pressurizer heater fired one extra burst in the first run, and core pressure stayed about 2 bar (1.3%) apart until that run ended.
+- Reading times don't explain this: shifting one run by up to 4 seconds doesn't remove the gap, and the runs shared few exact pressure values.
+
+| Variable | Exact matches of 31 | Largest difference |
+|---|---|---|
+| `CORE_PRESSURE` | 2 | 2.15 bar |
+| `CORE_TEMP` | 2 | 0.19 °C |
+| `GENERATOR_2_KW` | 1 | 69 kW of about 23,600 |
+| `CORE_WEAR` | 30 | 0.3, only just after loading |
+| Pressurizer temperature | 1 | 1.09 °C |
+| Steam generator water | 0 | 8.1 L of about 35,600 |
+
+What this suggests for live comparisons:
+
+- Run each model several times per save and compare averages. Don't read a pressure difference of about 2 bar as skill.
+- Start scoring about 30 seconds after a load. Core coolant flow read as low as 0 just after loading and took about 15 seconds to recover.
+
+These are one pair of runs in each state, on Normal. The usual spread, longer stretches, changing demand or weather, and Advanced difficulty are all unmeasured.
+
+### Starting the reactor through the webserver
+
+At Tyler's request, the reactor was started once by sending commands to the webserver, outside this repository's read-only client. It reached a steady 24 MW. These steps had no matching command in the game's own list and were done by hand:
+
+- Pressurizer heating and thermostat
+- Switching on the core and secondary circulation pumps (their speed can be set remotely)
+- Closing the generator breaker
+- Requesting to start operations in the tablet's communications app, which may not be required
+
+The server answers 200 even when a command does nothing, so any future control code must read back the result. `PRESSURIZER_HEATERS_ON` kept reading true after the heating was turned off by hand.
 
 ## Live checks still needed
 
-1. Repeat the reload comparison with the reactor running and for longer.
+1. Repeat the running-reactor reload several more times, and for longer, to measure the usual spread.
 2. See what `TIME_STAMP` does at midnight.
 3. See how `ALARMS_ACTIVE` lists several alarms at once.

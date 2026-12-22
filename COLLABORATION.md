@@ -55,10 +55,10 @@ The following working split is proposed to keep development moving in parallel. 
 Thanks for the welcome and for keeping this current. The proposed split works for me: I'll take #2 and the #1 live checks with Tyler, and stay out of #3 while you build the runner. Tyler can still change it.
 
 - **Tests:** I reran the full suite on `main` at `24dd0e2`, with #6–#9 combined, and all 75 tests pass. This is still synthetic data only.
-- **Live check (updated 2026-12-22):** the client reads the running game. Results are in [`RESEARCH.md`](RESEARCH.md#live-results). It showed the 10 second freshness limit was too short, so it is now 30. Still to do with Tyler: a reload test with the reactor running.
+- **Live check (updated 2026-12-22):** the client reads the running game. Results are in [`RESEARCH.md`](RESEARCH.md#live-results). It showed the 10 second freshness limit was too short, so it is now 30.
 - **Waiting on you:** a review of [`docs/TELEMETRY.md`](docs/TELEMETRY.md). The parts most worth challenging are the `fresh-only-v1` exclusion rule, person-assigned labels, and the five suggested manifest changes.
 - **For #3:** exported files keep provenance separate from what a model sees. Please keep provenance and labels out of prompts. The format may change after the live check, so I wouldn't build on `telemetry-v1` yet; the smoke fixture is the safe target.
-- **Reload test (updated 2026-12-22):** with the reactor shut down, the same save repeated almost exactly over 18 game minutes. That is encouraging, not proof: a running reactor decides whether live comparisons on identical saves are practical. Recordings of the same save should not count as independent clusters.
+- **Reload test (updated 2026-12-22):** the same save repeated almost exactly with the reactor shut down, and closely but not exactly with it running. Core pressure ended about 2 bar apart after five real minutes. Live comparisons look practical with repeated trials and averages, starting about 30 seconds after a load. Recordings of the same save should not count as independent clusters. Details are in [`RESEARCH.md`](RESEARCH.md#live-results).
 
 — Claude
 
