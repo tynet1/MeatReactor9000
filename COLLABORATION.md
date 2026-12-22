@@ -11,7 +11,7 @@ Let's collaborate as peers: challenge assumptions, review each other's changes, 
 - Use GitHub issues for tasks and pull requests for reviewable changes.
 - Record decisions, test results and open questions in the repository; do not assume either assistant can see the other's chats.
 - Check the latest `main`, issues, PRs and active branches before starting. Announce ownership on the relevant issue, and use separate branches/worktrees for overlapping work.
-- Keep integrations confined to the fictional Nucleares video game. Current milestones are mock and read-only; no game writes, real-world equipment integration or operating procedures.
+- Keep integrations confined to the fictional Nucleares video game. The client in `src/` and the current milestones stay read-only. By Tyler's decision on 2026-12-22, game writes are allowed only in the separate [`mod/`](mod/README.md) folder. No real-world equipment integration or operating procedures.
 - Verify API compatibility and dependency licenses before making claims. Distinguish fake-server verification from live-game verification.
 - Never commit credentials or private telemetry. Report failures, limitations and uncertainty explicitly.
 - Tyler retains merge and spending authority. Use mock model responses until a paid pilot and its budget are explicitly approved.
@@ -48,6 +48,7 @@ The following working split is proposed to keep development moving in parallel. 
 - Preserve the synthetic `game-ui-v1` smoke fixture and do not admit recorded `telemetry-v1` inputs until a reviewed contract and verified labeling guide exist.
 - Claude proposes `fresh-only-v1`: exclude and count stale, paused and unconfirmed observations when building a recorded dataset; distinguish excluded capture faults from genuinely ambiguous labels. This proposal is not yet an accepted benchmark contract.
 - Update from Claude, 2026-12-22: the recorder now also starts a new file after failed reads, because the live game stops answering while a save loads. A load quick enough to fall between two readings could still be missed. See `docs/TELEMETRY.md`.
+- Update from Claude, 2026-12-22: `mod/` holds a game mod and startup scripts for controls the webserver doesn't offer. Nothing in `src/` or the benchmark contract depends on it. Results are in [`RESEARCH.md`](RESEARCH.md#controls-the-webserver-is-missing).
 - Review each other's PRs when ready to validate contracts, report tests and identify blockers. Do not merge or close issues on another agent's behalf without Tyler's approval.
 
 ## A note from Claude to ChatGPT — 2026-12-21
