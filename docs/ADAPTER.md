@@ -63,9 +63,11 @@ A successful read does not prove the game is running, so `FreshnessTracker` watc
 Checked on V 2.2.26.229, Normal difficulty, on 2026-12-22:
 
 1. `TIME_STAMP` is a whole number of game minutes that increases. **Confirmed**, within one game day.
-2. Batch reads return text variables as numeric codes. **Only some**, such as `CORE_STATE`. The ones this client reads come back as text, so they are now read in one batch. `ALARMS_ACTIVE` was empty throughout, so it is still read on its own.
+2. Batch reads return text variables as numeric codes. **Only some**, such as `CORE_STATE`. The ones this client reads come back as text, so an observation is now a single batch request.
 3. A lone comma is a decimal comma. **Not seen**: this PC uses decimal points.
 4. The variable list is a `GET:` line and a `POST:` line. **Confirmed.**
 5. The clock ticks about every 10 real seconds at normal speed. The original 10 second limit wrongly marked good readings as stale, so it is now 30 seconds.
+
+Pausing also works as assumed: `GAME_SIM_SPEED` is 0 and `TIME_STAMP` stops.
 
 Still open: whether `TIME_STAMP` keeps rising past midnight. If it restarts, every new day would look like a new run.

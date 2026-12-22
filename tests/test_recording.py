@@ -46,19 +46,23 @@ def test_a_new_run_starts_a_new_file(fake, take):
     assert [item.freshness for item in load(second).observations] == [Freshness.NEW_RUN]
 
 
-def test_failed_reads_become_gaps(fake, take):
+def test_failed_reads_start_a_new_file(fake, take):
     def fail():
         fake.override = 500, b""
 
     def recover():
-        fake.override = None
-        fake.advance()
+        fake.override = None  # The clock has not moved, as when reloading a save.
 
-    (path,) = take(fail, recover)
-    recording = load(path)
-    assert recording.gap_count == 1
-    assert len(recording.observations) == 2
-    assert "127.0.0.1" not in path.read_text()
+    first, second = take(fake.advance, fail, recover, fake.advance)
+    before, after = load(first), load(second)
+    assert before.end_reason == "reads_failed"
+    assert before.gap_count == 1
+    assert len(before.observations) == 2
+    assert [item.freshness for item in after.observations] == [
+        Freshness.UNCONFIRMED,
+        Freshness.FRESH,
+    ]
+    assert "127.0.0.1" not in first.read_text()
 
 
 def test_first_read_must_succeed(fake, take, tmp_path):

@@ -1,6 +1,8 @@
 """The game variables read by default, and how to parse their text values.
 
-All of these were readable in V 2.2.26.229. See RESEARCH.md.
+All of these were readable in V 2.2.26.229, and gave the same text in batch
+reads as in single ones. Some others, such as CORE_STATE, become numeric codes
+in a batch, so check that before adding a text variable. See RESEARCH.md.
 """
 
 import math
@@ -39,11 +41,6 @@ VARIABLES: dict[str, Kind] = {
     "GENERATOR_1_BREAKER": Kind.BOOLEAN,
     "GENERATOR_2_BREAKER": Kind.BOOLEAN,
 }
-
-# Batch reads return some text variables as numeric codes. The ones above came
-# back as text, except that ALARMS_ACTIVE has only been seen empty, so read it
-# on its own until a batch is seen with an alarm in it.
-READ_SINGLY = frozenset({"ALARMS_ACTIVE"})
 
 Value = float | int | bool | str | None
 

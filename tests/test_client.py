@@ -34,12 +34,10 @@ def test_batch_returns_some_text_as_codes(client):
     assert client.read_one("CORE_STATE") == "SAMPLE_STATE"
 
 
-def test_alarms_are_read_outside_the_batch(fake, client):
+def test_observation_is_one_request(fake, client):
     fake.frame = 3
     assert client.observe().values["ALARMS_ACTIVE"] == "SAMPLE_ALARM"
-    batch_request, alarm_request = [path for _, path in fake.requests]
-    assert "ALARMS_ACTIVE" not in batch_request
-    assert "ALARMS_ACTIVE" in alarm_request
+    assert len(fake.requests) == 1
 
 
 def test_decimal_comma_is_parsed_and_raw_text_kept(fake, client):

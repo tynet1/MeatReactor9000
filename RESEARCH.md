@@ -9,7 +9,7 @@ Findings come from published pages and from reading other projects' source, exce
 - The game has a built-in local webserver that returns plant state over HTTP, including a batch read that returns many variables in one request. That is enough to design a read-only adapter.
 - Recommendation: write a small HTTP client of our own in Python instead of depending on an existing library.
 - Use a difficulty below Advanced for the first benchmarks. Another project reports that Advanced randomizes part of the core model.
-- Whether a reloaded save replays the same way is unknown, and is the main open risk.
+- A reloaded save repeated almost exactly with the reactor shut down. Whether a running reactor does is unknown, and is the main open risk.
 
 ## Game
 
@@ -95,14 +95,28 @@ Checked on 2026-12-22 with this project's client, using GET requests only, from 
 | Decimal separator | Point on this PC. Single reads are rounded slightly more than batch reads |
 | Text variables | Some become numeric codes in a batch, such as `CORE_STATE`; some state text is in Spanish |
 | Money, profit or save slot | No variable name mentions any of them |
-| Median read time | 72 ms for 325 variables, 51 ms for the client's full observation, which then took five requests |
+| Median read time | 72 ms for 325 variables, 14 ms for a 15-variable batch |
 
 The batch was read with name prefixes, not a bare `*`, to avoid matching `FUN_IS_ENABLED`. Captured data is kept off this public repo.
 
-**Unexplained:** during a one-minute recording, `GAME_SIM_SPEED` switched between 1 and 0 in 17 of 60 readings. In a later 40 second check it stayed at 1.
+**Pause:** `GAME_SIM_SPEED` is 0 and `TIME_STAMP` stops. In the first one-minute recording the speed also switched between 1 and 0 in 17 of 60 readings, for a reason we don't know.
+
+**Alarms:** `ALARMS_ACTIVE` gives the same text in single and batch reads, such as `PRESSURIZER - PRESSURIZER HIGH PRESSURE`. Only one alarm at a time was seen.
+
+**Loading a save:** the server stops answering for about 10 to 15 seconds.
+
+### Does a reloaded save repeat?
+
+**For a shut-down reactor, yes, over 18 game minutes.** The same save was loaded twice on Normal and left alone, and 14 variables were compared at the first reading of each game minute.
+
+- Both runs started from identical values, and 13 of the 14 variables matched at every minute. Twelve of those never changed in either run.
+- Core temperature matched at all 19 points. Core pressure matched at 18; the one difference fits readings landing at slightly different moments, and it was gone a minute later.
+- The same alarm appeared at the same game time in both runs.
+
+This is one pair of runs with little happening. It does not show that a running reactor, longer stretches, changing demand or weather, or Advanced difficulty would repeat.
 
 ## Live checks still needed
 
-1. Confirm what `GAME_SIM_SPEED` and `TIME_STAMP` do while paused, and what `TIME_STAMP` does at midnight.
-2. See what `ALARMS_ACTIVE` contains when an alarm is on, in both single and batch reads.
-3. Load the same save twice on Normal, touch nothing, record the same stretch of game time and compare.
+1. Repeat the reload comparison with the reactor running and for longer.
+2. See what `TIME_STAMP` does at midnight.
+3. See how `ALARMS_ACTIVE` lists several alarms at once.
