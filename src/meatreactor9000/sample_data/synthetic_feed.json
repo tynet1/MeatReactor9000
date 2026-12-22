@@ -19,7 +19,8 @@
     "GENERATOR_2_KW": "null",
     "GENERATOR_0_BREAKER": "False",
     "GENERATOR_1_BREAKER": "True",
-    "GENERATOR_2_BREAKER": "null"
+    "GENERATOR_2_BREAKER": "null",
+    "CORE_STATE": "SAMPLE_STATE"
   },
   "frames": [
     {},

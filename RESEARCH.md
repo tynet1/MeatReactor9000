@@ -2,14 +2,14 @@
 
 Findings for [issue #1](https://github.com/tynet1/MeatReactor9000/issues/1), checked 2026-12-21.
 
-**Nothing here has been tested against a running game by this project.** Findings come from published pages and from reading other projects' source. The live checks still needed are at the end.
+Findings come from published pages and from reading other projects' source, except for the [live results](#live-results), which this project measured. The checks still needed are at the end.
 
 ## Summary
 
 - The game has a built-in local webserver that returns plant state over HTTP, including a batch read that returns many variables in one request. That is enough to design a read-only adapter.
 - Recommendation: write a small HTTP client of our own in Python instead of depending on an existing library.
 - Use a difficulty below Advanced for the first benchmarks. Another project reports that Advanced randomizes part of the core model.
-- Whether a reloaded save replays the same way is unknown, and is the main open risk.
+- A reloaded save repeated almost exactly with the reactor shut down. Whether a running reactor does is unknown, and is the main open risk.
 
 ## Game
 
@@ -80,12 +80,43 @@ The [game's license agreement](https://store.steampowered.com//eula/1428420_eula
 - Do not decompile the game. auto_nuke's formulas came from decompiled code, so do not copy them.
 - Ask the developer before anything commercial, or if the public leaderboard (v0.7) raises doubts.
 
+## Live results
+
+Checked on 2026-12-22 with this project's client, using GET requests only, from another computer on the same private network.
+
+| Question | Result |
+|---|---|
+| Version and difficulty | V 2.2.26.229, difficulty 1 (Normal) |
+| Port | 8785 |
+| Reachable from another computer | Yes, with no relay needed |
+| Readable variables | 330 names in `WEBSERVER_LIST_VARIABLES` |
+| Batch format | JSON with `values` and `errors` objects; numbers and booleans are real JSON types |
+| `TIME_STAMP` | Whole game minutes (549 at 09:09), ticking about every 10 real seconds at speed 1 |
+| Decimal separator | Point on this PC. Single reads are rounded slightly more than batch reads |
+| Text variables | Some become numeric codes in a batch, such as `CORE_STATE`; some state text is in Spanish |
+| Money, profit or save slot | No variable name mentions any of them |
+| Median read time | 72 ms for 325 variables, 14 ms for a 15-variable batch |
+
+The batch was read with name prefixes, not a bare `*`, to avoid matching `FUN_IS_ENABLED`. Captured data is kept off this public repo.
+
+**Pause:** `GAME_SIM_SPEED` is 0 and `TIME_STAMP` stops. In the first one-minute recording the speed also switched between 1 and 0 in 17 of 60 readings, for a reason we don't know.
+
+**Alarms:** `ALARMS_ACTIVE` gives the same text in single and batch reads, such as `PRESSURIZER - PRESSURIZER HIGH PRESSURE`. Only one alarm at a time was seen.
+
+**Loading a save:** the server stops answering for about 10 to 15 seconds.
+
+### Does a reloaded save repeat?
+
+**For a shut-down reactor, yes, over 18 game minutes.** The same save was loaded twice on Normal and left alone, and 14 variables were compared at the first reading of each game minute.
+
+- Both runs started from identical values, and 13 of the 14 variables matched at every minute. Twelve of those never changed in either run.
+- Core temperature matched at all 19 points. Core pressure matched at 18; the one difference fits readings landing at slightly different moments, and it was gone a minute later.
+- The same alarm appeared at the same game time in both runs.
+
+This is one pair of runs with little happening. It does not show that a running reactor, longer stretches, changing demand or weather, or Advanced difficulty would repeat.
+
 ## Live checks still needed
 
-These need the game running on the gaming PC, with no writes:
-
-1. Start the webserver and record the port, `GAME_VERSION` and `GAME_DIFFICULTY`.
-2. Save the output of `WEBSERVER_LIST_VARIABLES` and one full batch read (`value=*`) as the first fixture.
-3. Time batch reads and see how often `TIME_STAMP` advances, including while paused.
-4. See whether the server can be reached from another machine, or needs a small relay on the PC. Keep it on the local network.
-5. Load the same save twice on Normal, touch nothing, record the same stretch of game time and compare.
+1. Repeat the reload comparison with the reactor running and for longer.
+2. See what `TIME_STAMP` does at midnight.
+3. See how `ALARMS_ACTIVE` lists several alarms at once.

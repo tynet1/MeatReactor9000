@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
 
-from .variables import VARIABLES, Kind
+# The real game returns some text variables as numeric codes in batch reads.
+BATCH_CODES = {"CORE_STATE": "0"}
 
 # Not 8785, so it can never be mistaken for the real game on the same PC.
 DEFAULT_PORT = 8786
@@ -69,17 +70,12 @@ class FakeNucleares:
         if variable == "WEBSERVER_BATCH_GET":
             patterns = [pattern.strip().upper() for pattern in value.split(",")]
             found = {
-                name: self._batch_text(name, text)
+                name: BATCH_CODES.get(name, text)
                 for name, text in values.items()
                 if any(fnmatchcase(name, pattern) for pattern in patterns)
             }
             return json.dumps({"values": found, "errors": {}})
         return values.get(variable, "NOT FOUND")
-
-    @staticmethod
-    def _batch_text(name: str, text: str) -> str:
-        # NuCon found that batch reads return numeric codes for text variables.
-        return "0" if VARIABLES.get(name) is Kind.TEXT else text
 
     def _handler(fake) -> type[BaseHTTPRequestHandler]:
         class Handler(BaseHTTPRequestHandler):

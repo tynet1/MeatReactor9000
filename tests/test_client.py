@@ -29,9 +29,15 @@ def test_observe_parses_the_sample_data(client):
     json.dumps(observation.to_dict())
 
 
-def test_text_variables_are_not_taken_from_the_batch(client):
-    assert client.read_batch(["TIME_STAMP"]) == {"TIME_STAMP": "0"}
-    assert client.observe().values["TIME_STAMP"] == "1000"
+def test_batch_returns_some_text_as_codes(client):
+    assert client.read_batch(["CORE_STATE"]) == {"CORE_STATE": "0"}
+    assert client.read_one("CORE_STATE") == "SAMPLE_STATE"
+
+
+def test_observation_is_one_request(fake, client):
+    fake.frame = 3
+    assert client.observe().values["ALARMS_ACTIVE"] == "SAMPLE_ALARM"
+    assert len(fake.requests) == 1
 
 
 def test_decimal_comma_is_parsed_and_raw_text_kept(fake, client):

@@ -1,6 +1,8 @@
 """The game variables read by default, and how to parse their text values.
 
-Names come from RESEARCH.md and NuCon's source, not from a running game.
+All of these were readable in V 2.2.26.229, and gave the same text in batch
+reads as in single ones. Some others, such as CORE_STATE, become numeric codes
+in a batch, so check that before adding a text variable. See RESEARCH.md.
 """
 
 import math

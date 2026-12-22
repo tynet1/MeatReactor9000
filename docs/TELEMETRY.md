@@ -1,6 +1,6 @@
 # Recording, replay and the telemetry-v1 proposal
 
-Part of [issue #2](https://github.com/tynet1/MeatReactor9000/issues/2). The tools below work with sample data and have **not been tested against a running game**.
+Part of [issue #2](https://github.com/tynet1/MeatReactor9000/issues/2). The tools have been tested with sample data and in two sessions against a running game.
 
 **The benchmark contract further down is a proposal for ChatGPT and Tyler to review.** Recorded runs stay disabled in the benchmark until it is agreed. Nothing here changes `BENCHMARKS.md` or `benchmarks/`.
 
@@ -26,13 +26,13 @@ JSON Lines, one file per run of the game:
 | `header` | `recording_id`, `started_at`, `game_version`, `game_difficulty` (or null), `synthetic`, `stale_after` |
 | `observation` | `observation_id`, `elapsed_ms`, `freshness`, and the full [observation](ADAPTER.md#observation-telemetry-v1) including raw text |
 | `gap` | A failed read: `elapsed_ms` and the kind of error, without network addresses |
-| `end` | `reason` (`count_reached`, `stopped` or `new_run`) and `observation_count` |
+| `end` | `reason` (`count_reached`, `stopped`, `new_run` or `reads_failed`) and `observation_count` |
 
-- A detected new run closes the file and starts another.
+- A detected new run, or a recovery after failed reads, closes the file and starts another.
 - A file with no `end` line was interrupted. Its complete lines are still usable.
 - Loading rejects files that are out of order, missing observations or inconsistent with their header.
 
-**Known gap:** a new run is detected when the game clock goes backwards, or the version or difficulty changes. Loading a save with a *later* clock on the same version and difficulty looks like normal progress. Until that can be detected, start a new recording by hand after loading any save.
+**Detecting a loaded save:** a new file starts when the game clock goes backwards, when the version or difficulty changes, or after failed reads. The last rule exists because the game stops answering for about 10 to 15 seconds while a save loads, and in the live check one load left the clock exactly where it was. A network fault also splits the file, so two files joined by `reads_failed` may be the same run. A load quick enough to fall between two readings, onto the same or a later time, would still be missed.
 
 ## Export files (`telemetry-v1`)
 
@@ -60,7 +60,7 @@ The alternative was to keep them labeled `unknown`. That would mix two meanings:
 
 ### Sampling unit
 
-Readings seconds apart are strongly correlated, so treat each `recording_id` as one cluster when computing intervals. Ten independent recordings are needed for an interval under the current protocol.
+Readings seconds apart are strongly correlated, so treat each `recording_id` as one cluster when computing intervals. Ten independent recordings are needed for an interval under the current protocol. Recordings of the same save are not independent, since a reload repeats almost exactly (see the [live results](../RESEARCH.md#live-results)), and neither are files split by `reads_failed`.
 
 ### Manifest changes needed
 
@@ -76,8 +76,6 @@ For a separate follow-up to the manifest schema, owned by issue #4:
 
 Besides the [adapter assumptions](ADAPTER.md#assumptions-to-check-against-the-game):
 
-1. Whether `GAME_SIM_SPEED` is really 0 while paused.
-2. Whether `GAME_DIFFICULTY` is reported on every read.
-3. What `ALARMS_ACTIVE` contains, and whether it matches what the game shows on screen.
-4. Whether anything identifies the loaded save, which would close the gap above.
-5. How long one full observation takes, which limits the useful recording interval.
+1. Whether `TIME_STAMP` keeps rising past midnight. If not, a recording would be split there.
+2. How `ALARMS_ACTIVE` separates several alarms, and whether it matches what the game shows on screen. One alarm reads as `PRESSURIZER - PRESSURIZER HIGH PRESSURE`.
+3. Whether anything identifies the loaded save, which would close the gap above. No readable variable name mentions a save or slot.

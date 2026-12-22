@@ -17,7 +17,7 @@ from typing import TextIO
 
 from .client import NuclearesClient
 from .errors import NuclearesError
-from .freshness import Freshness, FreshnessTracker
+from .freshness import DEFAULT_STALE_AFTER, Freshness, FreshnessTracker
 from .observation import Observation
 
 RECORDING_REVISION = "telemetry-recording-v1"
@@ -127,14 +127,15 @@ def record(
     directory: Path,
     count: int | None = None,
     interval: float = 1.0,
-    stale_after: float = 10.0,
+    stale_after: float = DEFAULT_STALE_AFTER,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[Path]:
     """Read the game `count` times, or until interrupted, yielding each file as it is started.
 
-    A new file is started whenever a new run is detected, so one file never
-    mixes two runs. A failed read is logged as a gap, except that the first
-    read must succeed.
+    A new file is started when a new run is detected, and also after failed
+    reads: the server stops answering while a save loads, and the clock alone
+    cannot reveal a save with the same or a later time. A failed read is logged
+    as a gap, except that the first read must succeed.
     """
     if count is not None and count < 1:
         raise ValueError("count must be at least 1")
@@ -142,6 +143,7 @@ def record(
         raise ValueError("interval cannot be negative")
     tracker = FreshnessTracker(stale_after)
     writer: _Writer | None = None
+    reads_failed = False
     taken = 0
     try:
         while count is None or taken < count:
@@ -154,7 +156,13 @@ def record(
                 if writer is None:
                     raise
                 writer.gap(error)
+                reads_failed = True
                 continue
+            if writer is not None and reads_failed:
+                writer.end("reads_failed")
+                writer = None
+                tracker = FreshnessTracker(stale_after)
+            reads_failed = False
             freshness = tracker.check(observation)
             if writer is not None and freshness is Freshness.NEW_RUN:
                 writer.end("new_run")
