@@ -103,4 +103,4 @@ Keep both an all-eligible-runs summary (failures retained) and an explicitly lab
 
 The smoke fixture is deliberately trivial (four synthetic UI-status observations) for wiring validation, not a measure of intelligence. Its proposed per-run cap is $1 and is not authorization to spend.
 
-This is a proposed specification, not a working runner. All numeric defaults and the categorical first benchmark are design choices for review. No live game or paid API calls are needed to review this protocol.
+The [synthetic runner](docs/EVALUATION.md) implements a first subset of this specification. Real provider execution and recorded replay admission remain pending. All numeric defaults and the categorical first benchmark are design choices for review. No live game or paid API calls are needed to review this protocol.
