@@ -12,6 +12,11 @@ from .observation import Observation
 from .variables import Value
 
 
+# At normal speed the game clock moves one game minute about every 10 real
+# seconds, so allow it to miss a couple of ticks before calling it stuck.
+DEFAULT_STALE_AFTER = 30.0
+
+
 class Freshness(Enum):
     FRESH = "fresh"
     """The game clock moved recently."""
@@ -39,7 +44,11 @@ class Freshness(Enum):
 class FreshnessTracker:
     """Feed it each observation in order; only act on `usable` results."""
 
-    def __init__(self, stale_after: float = 10.0, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        stale_after: float = DEFAULT_STALE_AFTER,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         if stale_after <= 0:
             raise ValueError("stale_after must be positive")
         self.stale_after = stale_after
@@ -70,6 +79,9 @@ class FreshnessTracker:
             self._moved_at = now
 
         if observation.values.get("GAME_SIM_SPEED") == 0:
+            if self._moved_at is not None:
+                # Time spent paused must not count towards going stale.
+                self._moved_at = now
             return Freshness.PAUSED
         if self._moved_at is None:
             return Freshness.UNCONFIRMED

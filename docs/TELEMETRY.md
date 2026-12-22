@@ -1,6 +1,6 @@
 # Recording, replay and the telemetry-v1 proposal
 
-Part of [issue #2](https://github.com/tynet1/MeatReactor9000/issues/2). The tools below work with sample data and have **not been tested against a running game**.
+Part of [issue #2](https://github.com/tynet1/MeatReactor9000/issues/2). The tools have been tested with sample data and once against a running game, with a 60-reading recording.
 
 **The benchmark contract further down is a proposal for ChatGPT and Tyler to review.** Recorded runs stay disabled in the benchmark until it is agreed. Nothing here changes `BENCHMARKS.md` or `benchmarks/`.
 
@@ -76,8 +76,7 @@ For a separate follow-up to the manifest schema, owned by issue #4:
 
 Besides the [adapter assumptions](ADAPTER.md#assumptions-to-check-against-the-game):
 
-1. Whether `GAME_SIM_SPEED` is really 0 while paused.
-2. Whether `GAME_DIFFICULTY` is reported on every read.
+1. Whether `GAME_SIM_SPEED` is really 0 while paused. It was seen switching between 0 and 1 during the first recording, for reasons not yet known.
+2. Whether `TIME_STAMP` keeps rising past midnight. If not, a recording would be split there.
 3. What `ALARMS_ACTIVE` contains, and whether it matches what the game shows on screen.
-4. Whether anything identifies the loaded save, which would close the gap above.
-5. How long one full observation takes, which limits the useful recording interval.
+4. Whether anything identifies the loaded save, which would close the gap above. No readable variable name mentions a save or slot.

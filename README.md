@@ -10,7 +10,7 @@ Compare AI agents on identical game saves, measuring in-game objectives, reliabi
 
 ## Status
 
-The [read-only game client](docs/ADAPTER.md) works against a fake server with made-up data, and can [record and replay](docs/TELEMETRY.md) readings. It has not been tested against the running game yet.
+The [read-only game client](docs/ADAPTER.md) reads the running game and can [record and replay](docs/TELEMETRY.md) readings. [First live results](RESEARCH.md#live-results) are in; pausing and save reloads are still to be checked.
 
 ## Scope
 

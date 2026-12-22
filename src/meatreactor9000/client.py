@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from .errors import RequestFailed, ResponseInvalid, VariableNotFound
 from .observation import Observation
-from .variables import VARIABLES, Kind, Value, parse
+from .variables import READ_SINGLY, VARIABLES, Value, parse
 
 # "localhost" rather than 127.0.0.1 because the game was found listening on
 # IPv6 only under Wine/Proton.
@@ -88,19 +88,17 @@ class NuclearesClient:
     def observe(self) -> Observation:
         """Read every variable in `VARIABLES` and return them as one observation.
 
-        NuCon found that batch reads return text variables as numeric codes, so
-        those are read one at a time after the batch. The readings can therefore
-        be a few requests apart, not one instant.
+        Everything comes from a single batch, except the variables in
+        `READ_SINGLY`, which are read right after it.
         """
-        batched = [name for name, kind in VARIABLES.items() if kind is not Kind.TEXT]
+        batched = [name for name in VARIABLES if name not in READ_SINGLY]
         found = self.read_batch(batched)
         raw = {name: found[name] for name in batched if name in found}
-        for name, kind in VARIABLES.items():
-            if kind is Kind.TEXT:
-                try:
-                    raw[name] = self.read_one(name)
-                except VariableNotFound:
-                    pass
+        for name in READ_SINGLY:
+            try:
+                raw[name] = self.read_one(name)
+            except VariableNotFound:
+                pass
         captured_at = datetime.now(timezone.utc)
 
         values: dict[str, Value] = {}

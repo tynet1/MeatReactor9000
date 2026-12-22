@@ -49,6 +49,28 @@ def test_paused(check):
     assert check("101", 2, speed=0.0) is Freshness.PAUSED
 
 
+def test_time_spent_paused_does_not_count_as_stale(check):
+    check("100", 0)
+    check("101", 1)
+    assert check("101", 60, speed=0.0) is Freshness.PAUSED
+    assert check("101", 65) is Freshness.FRESH
+    assert check("101", 71) is Freshness.STALE
+
+
+def test_default_limit_allows_for_the_real_clock_rate(clock):
+    tracker = FreshnessTracker(clock=clock)
+
+    def check(stamp):
+        values = {"TIME_STAMP": stamp, "GAME_SIM_SPEED": 1.0}
+        return tracker.check(Observation(datetime.now(timezone.utc), "V1", values, {}, {}))
+
+    check("549")
+    clock.now = 10
+    assert check("550") is Freshness.FRESH
+    clock.now = 20.3
+    assert check("550") is Freshness.FRESH
+
+
 def test_loading_a_save_starts_a_new_run(check):
     check("100", 0)
     check("101", 1)

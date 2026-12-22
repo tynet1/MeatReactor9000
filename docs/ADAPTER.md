@@ -2,7 +2,7 @@
 
 Python client for the Nucleares webserver, plus a fake server for working without the game. Part of [issue #2](https://github.com/tynet1/MeatReactor9000/issues/2). Python 3.11 or newer, no runtime dependencies.
 
-**It has only been tested against the fake server, never a running game.** The interface details come from the API research for [issue #1](https://github.com/tynet1/MeatReactor9000/issues/1) and from reading [NuCon](https://git.dominik-roth.eu/dodox/nucon)'s source. No code was copied.
+**It has been checked once against a running game**, on V 2.2.26.229. See the [live results](../RESEARCH.md#live-results). Automated tests use the fake server. The interface details first came from the API research for [issue #1](https://github.com/tynet1/MeatReactor9000/issues/1) and from reading [NuCon](https://git.dominik-roth.eu/dodox/nucon)'s source. No code was copied.
 
 ## Try it
 
@@ -44,7 +44,7 @@ A successful read does not prove the game is running, so `FreshnessTracker` watc
 
 | State | Meaning |
 |---|---|
-| `fresh` | The clock moved within the limit (10 seconds by default) |
+| `fresh` | The clock moved within the limit (30 seconds by default) |
 | `unconfirmed` | No movement seen yet; always the first result |
 | `paused` | `GAME_SIM_SPEED` is 0 |
 | `stale` | The clock has not moved within the limit |
@@ -54,14 +54,18 @@ A successful read does not prove the game is running, so `FreshnessTracker` watc
 ## Safety
 
 - The client only sends GET requests and has no write method.
-- It refuses to read `FUN_*` names, which trigger game events.
+- It refuses to request `FUN_*` names, which trigger game events. A batch read of a bare `*` would still include `FUN_IS_ENABLED`, which the game lists as readable. `observe` never uses wildcards.
 - Redirects are not followed, proxy settings are ignored, and response size is capped.
 - Ambiguous numbers such as `1.234,5` are reported as problems, not guessed.
 
 ## Assumptions to check against the game
 
-1. `TIME_STAMP` is a number that increases. If not, every reading will be `unknown`.
-2. Batch reads return text variables as numeric codes, as NuCon's source says. Those four variables are therefore read separately, so one observation is five requests and not a single instant.
-3. A lone comma is a decimal comma, never a thousands separator.
-4. The variable list looks like `GET:a,b` and `POST:c`, one line each.
-5. The 10 second limit is a guess until the real update rate is measured.
+Checked on V 2.2.26.229, Normal difficulty, on 2026-12-22:
+
+1. `TIME_STAMP` is a whole number of game minutes that increases. **Confirmed**, within one game day.
+2. Batch reads return text variables as numeric codes. **Only some**, such as `CORE_STATE`. The ones this client reads come back as text, so they are now read in one batch. `ALARMS_ACTIVE` was empty throughout, so it is still read on its own.
+3. A lone comma is a decimal comma. **Not seen**: this PC uses decimal points.
+4. The variable list is a `GET:` line and a `POST:` line. **Confirmed.**
+5. The clock ticks about every 10 real seconds at normal speed. The original 10 second limit wrongly marked good readings as stale, so it is now 30 seconds.
+
+Still open: whether `TIME_STAMP` keeps rising past midnight. If it restarts, every new day would look like a new run.

@@ -17,7 +17,7 @@ from typing import TextIO
 
 from .client import NuclearesClient
 from .errors import NuclearesError
-from .freshness import Freshness, FreshnessTracker
+from .freshness import DEFAULT_STALE_AFTER, Freshness, FreshnessTracker
 from .observation import Observation
 
 RECORDING_REVISION = "telemetry-recording-v1"
@@ -127,7 +127,7 @@ def record(
     directory: Path,
     count: int | None = None,
     interval: float = 1.0,
-    stale_after: float = 10.0,
+    stale_after: float = DEFAULT_STALE_AFTER,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[Path]:
     """Read the game `count` times, or until interrupted, yielding each file as it is started.

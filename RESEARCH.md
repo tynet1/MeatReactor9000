@@ -2,7 +2,7 @@
 
 Findings for [issue #1](https://github.com/tynet1/MeatReactor9000/issues/1), checked 2026-12-21.
 
-**Nothing here has been tested against a running game by this project.** Findings come from published pages and from reading other projects' source. The live checks still needed are at the end.
+Findings come from published pages and from reading other projects' source, except for the [live results](#live-results), which this project measured. The checks still needed are at the end.
 
 ## Summary
 
@@ -80,12 +80,29 @@ The [game's license agreement](https://store.steampowered.com//eula/1428420_eula
 - Do not decompile the game. auto_nuke's formulas came from decompiled code, so do not copy them.
 - Ask the developer before anything commercial, or if the public leaderboard (v0.7) raises doubts.
 
+## Live results
+
+Checked on 2026-12-22 with this project's client, using GET requests only, from another computer on the same private network.
+
+| Question | Result |
+|---|---|
+| Version and difficulty | V 2.2.26.229, difficulty 1 (Normal) |
+| Port | 8785 |
+| Reachable from another computer | Yes, with no relay needed |
+| Readable variables | 330 names in `WEBSERVER_LIST_VARIABLES` |
+| Batch format | JSON with `values` and `errors` objects; numbers and booleans are real JSON types |
+| `TIME_STAMP` | Whole game minutes (549 at 09:09), ticking about every 10 real seconds at speed 1 |
+| Decimal separator | Point on this PC. Single reads are rounded slightly more than batch reads |
+| Text variables | Some become numeric codes in a batch, such as `CORE_STATE`; some state text is in Spanish |
+| Money, profit or save slot | No variable name mentions any of them |
+| Median read time | 72 ms for 325 variables, 51 ms for the client's full observation, which then took five requests |
+
+The batch was read with name prefixes, not a bare `*`, to avoid matching `FUN_IS_ENABLED`. Captured data is kept off this public repo.
+
+**Unexplained:** during a one-minute recording, `GAME_SIM_SPEED` switched between 1 and 0 in 17 of 60 readings. In a later 40 second check it stayed at 1.
+
 ## Live checks still needed
 
-These need the game running on the gaming PC, with no writes:
-
-1. Start the webserver and record the port, `GAME_VERSION` and `GAME_DIFFICULTY`.
-2. Save the output of `WEBSERVER_LIST_VARIABLES` and one full batch read (`value=*`) as the first fixture.
-3. Time batch reads and see how often `TIME_STAMP` advances, including while paused.
-4. See whether the server can be reached from another machine, or needs a small relay on the PC. Keep it on the local network.
-5. Load the same save twice on Normal, touch nothing, record the same stretch of game time and compare.
+1. Confirm what `GAME_SIM_SPEED` and `TIME_STAMP` do while paused, and what `TIME_STAMP` does at midnight.
+2. See what `ALARMS_ACTIVE` contains when an alarm is on, in both single and batch reads.
+3. Load the same save twice on Normal, touch nothing, record the same stretch of game time and compare.
