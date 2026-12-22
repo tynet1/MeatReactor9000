@@ -79,6 +79,7 @@ The [game's license agreement](https://store.steampowered.com//eula/1428420_eula
 
 - Do not decompile the game. auto_nuke's formulas came from decompiled code, so do not copy them.
 - Ask the developer before anything commercial, or if the public leaderboard (v0.7) raises doubts.
+- **Modding:** on 2026-12-22 (UTC) Tyler decided to try a small mod for the missing controls, and later to publish it in [`mod/`](mod/README.md), accepting the license risk. The developer's [pinned post](https://steamcommunity.com/app/1428420/discussions/6/4027969835239450537/) says modding is at the user's own risk, but the license still forbids modifying the game. The controls were found by looking at live objects while the game ran, not by decompiling. No game files are in this repository.
 
 ## Live results
 
@@ -101,7 +102,7 @@ The batch was read with name prefixes, not a bare `*`, to avoid matching `FUN_IS
 
 **Pause:** `GAME_SIM_SPEED` is 0 and `TIME_STAMP` stops. In the first one-minute recording the speed also switched between 1 and 0 in 17 of 60 readings, for a reason we don't know.
 
-**Alarms:** `ALARMS_ACTIVE` gives the same text in single and batch reads, such as `PRESSURIZER - PRESSURIZER HIGH PRESSURE`. Only one alarm at a time was seen.
+**Alarms:** `ALARMS_ACTIVE` gives the same text in single and batch reads, such as `PRESSURIZER - PRESSURIZER HIGH PRESSURE`. Several alarms come as one line, separated by a comma with no space: `TRANSFORMER ROOM - NO RESISTOR BANK,TRANSFORMER ROOM - RESISTOR BANK OVERHEATED`.
 
 **Loading a save:** the server stops answering for about 10 to 15 seconds.
 
@@ -144,10 +145,66 @@ At Tyler's request, the reactor was started once by sending commands to the webs
 - Closing the generator breaker
 - Requesting to start operations in the tablet's communications app, which may not be required
 
+[Later that night](#controls-the-webserver-is-missing) a mod added most of these.
+
 The server answers 200 even when a command does nothing, so any future control code must read back the result. `PRESSURIZER_HEATERS_ON` kept reading true after the heating was turned off by hand.
+
+### Controls the webserver is missing
+
+No webserver command was found for the controls below. "Works" means the [mod](mod/README.md) operated that control in the running game on V 2.2.26.229.
+
+| Control | With the mod |
+|---|---|
+| Core and secondary circulation pumps on and off | Works on core pumps 1 and 3 and secondary pump 3; the others are untried |
+| Pressurizer heating and thermostat | Works |
+| Generator breakers | Works on breaker 3, open and close; 1 and 2 are untried |
+| External power supply switch | Works |
+| Panel power levers, off in a new game | Added in 0.6.0, not yet run in the game |
+| Generator RPM raise and lower | Added in 0.6.0, not yet run in the game |
+| Start Operations in the communications app | 0.5.0 refused to press it; the 0.6.0 fix has not been run in the game |
+
+Two steps still need a person: starting the webserver, and opening the communications app so that its button exists.
+
+### Fast startup in a new game
+
+On 2026-12-22 a new Normal game was taken from cold to the grid through the webserver and mod 0.5.0, at normal game speed. This was one run.
+
+| Milestone | Time from the first command |
+|---|---|
+| Fuel loaded | 6 min 35 s |
+| Reactor running | 6 min 42 s |
+| Turbine turning | 13 min 8 s |
+| On the grid, in sync | 21 min 4 s |
+
+It then held 23.7 to 23.8 MW for five minutes with no alarms. The core peaked at 316 °C and 166 bar. The first startup took about 26.5 minutes from its first command, with panel and external power already on.
+
+Hands were needed for eight panel power levers, Start Operations, and the last few rpm on the generator. A breaker closed by hand out of sync cost the generator about 4% of its condition. It was reopened, and the mod made the lasting close.
+
+What we learned about control:
+
+- **A new game starts on emergency generator 1.** External power reads 0 kW after its switch is on, until that generator is set to automatic.
+- **Pumps switched on while their panel has no power don't start later.** Switch them off and on again.
+- **A pump recovers slowly.** Switching secondary pump 3 off for 2 seconds cost about a minute of reduced flow.
+- **The turbine started turning at about 30 bar,** with its main steam valve throttled to 20%.
+- **Sync:** the pointer is the light on the synchroscope's ring. A close at the top, at 3061 rpm, turned the sync light green both times and cost no generator condition.
+- **The main steam valve takes whole numbers only.** Each 1% is about 5.9 MW, so 3% gives 17.7 MW and 4% about 23.7 MW.
+- **Rods are very strong.** Moving from 93 to 92 with the core at 297 °C raised it to 330 °C in 27 real seconds at 4x game speed.
+
+### Resistor bank limit
+
+The bank burns whatever is generated above demand. Bank 1 reads 90 MW of capacity, but it failed on 2026-12-22 with about 74 MW going into it, when total output reached 100.5 MW.
+
+- Capacity fell from 90 to 68, 34 and then 0 MW in about 90 seconds. That matches losing its four 34 MW blocks one at a time.
+- The first drop came with the bank at only 62 °C, before the overheat alarm at 73.6 °C.
+- Backing off by one step was not enough. Output has to go below demand at the first drop.
+- The in-game repair bot restored the bank, but its resistor blocks must be refitted by hand.
+
+A safe continuous load is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
 
 ## Live checks still needed
 
 1. Repeat the running-reactor reload several more times, and for longer, to measure the usual spread.
 2. See what `TIME_STAMP` does at midnight.
-3. See how `ALARMS_ACTIVE` lists several alarms at once.
+3. Run mod 0.6.0 in the game and test its new controls.
+4. Find a load the resistor bank can hold.
+5. Find out how fast the game can run with control scripts attached. 2x and 4x worked apart from the rod move above.

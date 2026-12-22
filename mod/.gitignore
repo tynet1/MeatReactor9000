@@ -1,0 +1,21 @@
+# Built plugins, and files the scripts and plugins write while running
+*.dll
+__pycache__/
+*.log
+*.jsonl
+*.tsv
+*.partial
+*.tmp
+request.txt
+results/
+guard-status.json
+guard-alive
+guard-test
+guard-tripped
+power-frozen
+close-not-before
+stop
+hold
+no-climb
+rods-hold
+rods-one-try
