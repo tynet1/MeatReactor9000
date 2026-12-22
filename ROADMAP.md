@@ -2,7 +2,7 @@
 
 - v0.1: Verify current game API and build a read-only adapter with fixtures. *Adapter built and checked against the running game.*
 - v0.2: Record observations and display game telemetry. *Recording and replay built against sample data; no dashboard yet.*
-- v0.3: Compare read-only model assessments using replayed observations.
+- v0.3: Compare read-only model assessments using replayed observations. *Synthetic mock runner implemented; paid provider integration and recorded replay contract pending.*
 - v0.4: Evaluate permitted game-only interactions in a sandbox.
 - v0.5: Reproducible scenarios, scoring and budget controls.
 - v0.6: Multi-provider competition.
