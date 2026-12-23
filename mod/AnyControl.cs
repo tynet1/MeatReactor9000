@@ -183,6 +183,12 @@ namespace ControlSwitch
                 case "FUSEBOX": return "not usable yet: its state read off on every box while the plant was running, so \"on\" could cut the power";
                 case "KNOB":
                     return KnobSteps(a, c);
+                case "PARTSLOT":
+                case "FUSESLOT":
+                case "ITEM":
+                    string danger = ShockDanger(kind, c);
+                    if (danger != null) return danger;
+                    break;
                 case "FILL": return "not usable yet: the filler cap has no click method of its own";
                 case "CRANE":
                     a.IsPress = true;
@@ -194,6 +200,25 @@ namespace ControlSwitch
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
             if (!a.IsPress && (a.State == null || a.State.FieldType != typeof(bool))) return "cannot read the state";
             return AddStep(a, c, kind.Method);
+        }
+
+        // Touching a part of a live resistor bank kills the player, and fuses are likely to be the same.
+        private static string ShockDanger(Kind kind, MonoBehaviour c)
+        {
+            if (kind.Name == "FUSESLOT") return "not usable yet: whether its circuit is live cannot be read, and a shock would kill the player";
+            MonoBehaviour bank = null;
+            if (kind.Name == "PARTSLOT") bank = Get(c, "Resistor") as MonoBehaviour;
+            else
+            {
+                if (EnumName(Get(c, "Ubicacion")) != "RACK") return null; // not fitted anywhere
+                string type = EnumName(Get(c, "Tipo"));
+                if (type == "FUSIBLE") return "this fuse is fitted, and whether its circuit is live cannot be read";
+                if (type != "REPUESTO_RESISTOR") return null;
+                for (Transform t = c.transform; t != null && bank == null; t = t.parent)
+                    foreach (MonoBehaviour owner in t.GetComponents<MonoBehaviour>())
+                        if (owner != null && owner.GetType().FullName == "Resistor") bank = owner;
+            }
+            return bank != null && false.Equals(Get(bank, "_isConectado")) ? null : "the resistor bank is connected, or that cannot be read: a shock would kill the player";
         }
 
         private static string KnobSteps(Attempt a, MonoBehaviour c)
@@ -227,8 +252,10 @@ namespace ControlSwitch
             {
                 List<MonoBehaviour> tablets = Live("Tablet");
                 if (tablets.Count != 1) return "found " + tablets.Count + " tablets, expected 1";
+                if (a.Wanted != "on" && a.Wanted != "off") return "the state must be on or off";
+                // Closing it sets the player free to move, which must not happen while something else holds them.
+                if (tablets[0].isActiveAndEnabled == (a.Wanted == "on")) return "the tablet is already " + a.Wanted;
                 if (a.Wanted == "off") return AddStep(a, tablets[0], "Desactivar");
-                if (a.Wanted != "on") return "the state must be on or off";
                 object home = EnumValue(tablets[0], "Activar", 0, "HOME");
                 return home == null ? "cannot find the tablet's home page" : AddStep(a, tablets[0], "Activar", home, player, false);
             }

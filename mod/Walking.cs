@@ -14,7 +14,7 @@ namespace ControlSwitch
     {
         private const float WalkSpeed = 5f; // the game's own walking speed, from PlayerMove
         private const float WalkLimitSeconds = 180f;
-        private const float StuckSeconds = 2f;
+        private const float StuckSeconds = 6f; // a door that opens by itself needs a few seconds
         private const float CornerMetres = 0.4f;
         private const float NearMetres = 3f;
 
@@ -28,6 +28,7 @@ namespace ControlSwitch
             public MonoBehaviour Mover;
             public Vector3 LastPlace;
             public float LastMoved;
+            public float Health;
         }
 
         private static string StartWalk(Attempt a, MonoBehaviour to)
@@ -48,10 +49,20 @@ namespace ControlSwitch
             if (!NavMesh.CalculatePath(from.position, goal.position, filter, path) || path.corners.Length < 2)
             {
                 if (Vector3.Distance(player.transform.position, w.To.position) > NearMetres) return "found no route";
-                w.Corners = new[] { from.position };
+                w.Corners = new[] { from.position }; // already there
             }
-            else w.Corners = path.corners;
-            w.Partial = path.status != NavMeshPathStatus.PathComplete;
+            else
+            {
+                w.Corners = path.corners;
+                w.Partial = path.status != NavMeshPathStatus.PathComplete;
+            }
+            for (int i = 1; i < w.Corners.Length; i++)
+            {
+                float down = w.Corners[i - 1].y - w.Corners[i].y;
+                if (down > 1f && down > 1.2f * Flat(w.Corners[i] - w.Corners[i - 1]).magnitude) return "the route has a drop of " + Num(down) + " m";
+            }
+            w.Health = Health(player);
+            if (float.IsNaN(w.Health)) return "cannot read the player's health";
             a.Holder = a.Button = player;
             a.Walk = w;
             return null;
@@ -62,6 +73,7 @@ namespace ControlSwitch
         {
             Walk w = a.Walk;
             string stop = w.To == null ? "the target went away" : CannotMove(w);
+            if (stop == null && !(Health(a.Holder) >= w.Health - 1f)) stop = "the player is getting hurt";
             Vector3 here = a.Holder.transform.position;
             if (w.LastMoved == 0f || Vector3.Distance(here, w.LastPlace) > 0.3f || Time.timeScale == 0f)
             {
@@ -76,7 +88,8 @@ namespace ControlSwitch
             {
                 Vector3 way = Flat(w.Corners[w.Next] - here);
                 float step = Mathf.Min(WalkSpeed * Mathf.Min(Time.deltaTime, 0.1f), way.magnitude);
-                w.Body.Move(way.normalized * step); // the game's own movement adds gravity
+                // Without the small step down the controller would count as airborne, and the game could add up a long fall.
+                w.Body.Move(way.normalized * step + Vector3.down * 2f * Mathf.Min(Time.deltaTime, 0.1f));
                 return;
             }
             attempt = null;
@@ -84,6 +97,12 @@ namespace ControlSwitch
             float left = w.To == null ? float.NaN : Vector3.Distance(here, w.To.position);
             bool near = arrived && !w.Partial;
             Finish(a, near ? "success" : "failed", (stop ?? (near ? "arrived" : "the route ends here: a door, the elevator or a gap may be in the way")) + ", " + Num(left) + " m from it");
+        }
+
+        private static float Health(MonoBehaviour player)
+        {
+            object v = Get(player, "<Salud>k__BackingField");
+            return v is float ? (float)v : v is int ? (int)v : float.NaN;
         }
 
         private static Vector3 Flat(Vector3 v) { return new Vector3(v.x, 0f, v.z); }
