@@ -218,7 +218,7 @@ The bank burns whatever is generated above demand. Bank 1 reads 90 MW of capacit
 - Backing off by one step was not enough. Output has to go below demand at the first drop.
 - The in-game repair bot restored the bank, but the player has to refit its resistor blocks.
 
-On 2026-12-23, with two new blocks, it took 22 MW at 34 to 36 °C for about half an hour, at 40 MW total output, and kept its 68 MW capacity. A safe limit above that is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
+On 2026-12-23, with two new blocks, it took 22 MW at 34 to 36 °C for several minutes, at 40 MW total output, and kept its 68 MW capacity. A safe limit above that is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
 
 ## Live checks still needed
 
