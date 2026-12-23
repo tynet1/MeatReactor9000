@@ -16,7 +16,8 @@ $references = @('mscorlib', 'netstandard', 'System', 'System.Core', 'UnityEngine
 $references += "/reference:$GameDir\BepInEx\core\BepInEx.dll"
 
 foreach ($name in 'ControlSwitch', 'ControlExplorer') {
-    & $Csc /nologo /noconfig /nostdlib+ /target:library /langversion:7.3 /optimize+ /warn:4 "/out:$PSScriptRoot\$name.dll" $references "$PSScriptRoot\$name.cs"
+    $sources = if ($name -eq 'ControlSwitch') { 'ControlSwitch.cs', 'AnyControl.cs', 'ControlServer.cs' } else { "$name.cs" }
+    & $Csc /nologo /noconfig /nostdlib+ /target:library /langversion:7.3 /optimize+ /warn:4 "/out:$PSScriptRoot\$name.dll" $references ($sources | ForEach-Object { "$PSScriptRoot\$_" })
     if ($LASTEXITCODE -ne 0) { throw "$name did not compile" }
     "$name.dll $((Get-FileHash "$PSScriptRoot\$name.dll").Hash)"
 }
