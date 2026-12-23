@@ -394,7 +394,7 @@ namespace ControlSwitch
             }
             string start = AddStep(a, c, "IniciarInteraccion", true); // what a click on the pad does
             if (start != null) return start;
-            var names = new List<string> { "NumCancel" }; // starts from an empty entry
+            var names = new List<string>(); // not NumCancel first: it ends the entry
             foreach (char d in a.Wanted) names.Add("Num0" + d);
             names.Add("NumEnter");
             foreach (string name in names)
