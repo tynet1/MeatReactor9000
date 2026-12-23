@@ -9,13 +9,19 @@
 //   "TOGGLE/<id> on|off"   a check box on the open tablet page
 //   "SELECTOR/<id> <n>"    a rotary selector: turns it one position at a time to position n
 //   "HANDLE/<id> on|off"   a hand-operated lever, such as a valve or transformer
-//   "KNOB/<id> up|down"    a dial, one small step
+//   "KNOB/<id> <n>|up|down" a dial, turned to n or by 1
 //   "KEYPAD/<id> <n>"      types a whole number on a keypad and presses its enter key
 //   "FUSEBOX/<id> on|off"  the switch on an electrical panel box
+//   "LIST things"          items, fuse and part slots, battery places, filler caps, doors and crane buttons
+//   "ITEM/, FUSESLOT/, PARTSLOT/, PLACE/, FILL/, DOOR/, CRANE/<id> press"  what a click on one of them does
+//   "GO/<any id> near"     walks to a control or thing, with the game's own way of moving the player
+//   "LIST player"          what the player holds and carries, and where they stand
+//   "PLAYER/tablet on|off", "PLAYER/drop press"
 //   "LIST dialog"          the confirmation window that is open now
 //   "DIALOG/text <value>", "DIALOG/accept press", "DIALOG/cancel press", "DIALOG/plus press", "DIALOG/minus press"
 //
-// Everything is done with the method behind the player's own action. Nothing sets a result directly.
+// Everything is done with the method behind the player's own action. The one exception is a dial: its own step method did
+// nothing in the game, so its SetValor is used.
 //
 // If several controls share a name, their ids end in "@<object path>". Take ids from a list, don't make them up.
 // A press can't be checked in general, so its outcome is "clicked": read the plant to see what it did.
@@ -31,6 +37,9 @@ namespace ControlSwitch
     {
         private const float PressWatchSeconds = 1.5f;
         private const float StepSeconds = 0.3f; // between the steps of one request
+        private const float KeySeconds = 1.5f; // between keys: the player's hand has to reach each one
+        private const float WalkSeconds = 20f;
+        private const float NearMetres = 4f;
         private const string UiToggle = "UnityEngine.UI.Toggle";
         private const string Dialog = "MensajeDeConfirmacion";
 
@@ -40,8 +49,11 @@ namespace ControlSwitch
 
         private class Kind
         {
-            public string Name, TypeName, Method, State;
-            public Kind(string name, string typeName, string method, string state) { Name = name; TypeName = typeName; Method = method; State = state; }
+            public string Name, TypeName, Method, State, List;
+            public Kind(string name, string typeName, string method, string state, string list = "controls")
+            {
+                Name = name; TypeName = typeName; Method = method; State = state; List = list;
+            }
         }
 
         private static readonly Kind[] Kinds =
@@ -54,8 +66,15 @@ namespace ControlSwitch
             new Kind("KNOB", "Regulador", null, null),
             new Kind("KEYPAD", "TecladoNumerico", null, "_valorIngresado"),
             new Kind("FUSEBOX", "CajaPanelInterruptores", "AlternarInterruptor", "_isInterruptorOn"),
-            new Kind("TABLET", UiButton, "Press", null),
-            new Kind("TOGGLE", UiToggle, "InternalToggle", "m_IsOn"),
+            new Kind("TABLET", UiButton, "Press", null, "tablet"),
+            new Kind("TOGGLE", UiToggle, "InternalToggle", "m_IsOn", "tablet"),
+            new Kind("ITEM", "AgarrarObjeto", "OnMouseDown", "Ubicacion", "things"),
+            new Kind("FUSESLOT", "TriggerPosFusible", "OnMouseDown", null, "things"),
+            new Kind("PARTSLOT", "TriggerPosRepuestoEnResistor", "OnMouseDown", null, "things"),
+            new Kind("PLACE", "DepositoObjetoAgarrable", "OnMouseDown", null, "things"),
+            new Kind("FILL", "CargarFluido", "OnMouseDown", "<IsCargando>k__BackingField", "things"),
+            new Kind("DOOR", "PuertasConAnimacion", "Alternar", "Estado", "things"),
+            new Kind("CRANE", "NOT_Lonely.NL_RemoteButton", "OnPressed", null, "things"),
         };
 
         // One call on one control.
@@ -64,6 +83,7 @@ namespace ControlSwitch
             public MonoBehaviour On;
             public MethodInfo Method;
             public object[] Args;
+            public float Pause = StepSeconds; // before the next step
         }
 
         // Refused by the general ids. The value says why.
@@ -89,7 +109,7 @@ namespace ControlSwitch
             "AgarrarObjeto", "DepositoObjetoAgarrable", "TriggerPosFusible", "TriggerPosRepuestoEnResistor", "CargarFluido",
             "CajaPanelInterruptores", "PuertasConAnimacion", "CompuertaCombustible", "Elevador", "controlTrenElectrico", "controlCrane",
             "NOT_Lonely.NL_RemoteButton", "Resistor", "CAsistente", "CargadorAO", "Automatizaciones", "JugadorLocal",
-            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "ObjetoInteractuable", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
+            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "ObjetoInteractuable", "RepuestoResistor", "Fusible", "Mochila", "CAmbiente", "Interface", "PlayerMove", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
         };
 
         private class Found
@@ -106,27 +126,48 @@ namespace ControlSwitch
             return null;
         }
 
-        private static bool IsGeneral(string control) { return KindOf(control) != null || control.StartsWith("DIALOG/", StringComparison.Ordinal); }
+        private static bool IsGeneral(string control) { return KindOf(control) != null || StartsWith(control, "DIALOG/") || StartsWith(control, "GO/") || StartsWith(control, "PLAYER/"); }
+
+        private static bool StartsWith(string s, string start) { return s.StartsWith(start, StringComparison.Ordinal); }
 
         // Finds the control and fills in the attempt and its steps. Returns the reason if it refuses.
         private static string FindGeneral(Attempt a)
         {
             foreach (string part in Blocked)
                 if (part.Length > 0 && a.Control.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) return "blocked in the settings file";
-            Kind kind = KindOf(a.Control);
-            if (kind == null) return FindDialogStep(a);
-
-            Found found = null;
-            foreach (Found f in kind.Name == "TABLET" || kind.Name == "TOGGLE" ? OnTablet(kind) : Controls(kind))
+            if (StartsWith(a.Control, "DIALOG/")) return FindDialogStep(a);
+            if (StartsWith(a.Control, "PLAYER/")) return PlayerSteps(a);
+            Found found;
+            Kind kind;
+            if (StartsWith(a.Control, "GO/"))
             {
-                if (f.Id != a.Control) continue;
+                if (a.Wanted != "near") return "the state must be near";
+                return Find(a.Control.Substring("GO/".Length), out kind, out found) ?? WalkSteps(a, found.Control);
+            }
+            string problem = Find(a.Control, out kind, out found);
+            if (problem != null) return problem;
+            return Steps(a, kind, found);
+        }
+
+        private static string Find(string id, out Kind kind, out Found found)
+        {
+            found = null;
+            kind = KindOf(id);
+            if (kind == null) return "no control has this id";
+            foreach (Found f in kind.List == "tablet" ? OnTablet(kind) : Controls(kind))
+            {
+                if (f.Id != id) continue;
                 if (found != null) return "more than one control has this id";
                 found = f;
             }
-            if (found == null) return "no control has this id" + (kind.Name == "TABLET" || kind.Name == "TOGGLE" ? " on the open tablet page" : "");
+            if (found == null) return "no control has this id" + (kind.List == "tablet" ? " on the open tablet page" : "");
             if (found.Refusal != null) return found.Refusal;
+            return found.Control.isActiveAndEnabled ? null : "the control is not active";
+        }
+
+        private static string Steps(Attempt a, Kind kind, Found found)
+        {
             MonoBehaviour c = found.Control;
-            if (!c.isActiveAndEnabled) return "the control is not active";
             a.Button = a.Holder = c;
             a.State = found.State;
 
@@ -140,14 +181,95 @@ namespace ControlSwitch
                 case "KEYPAD": return KeypadSteps(a, c);
                 case "FUSEBOX": return "not usable yet: its state read off on every box while the plant was running, so \"on\" could cut the power";
                 case "KNOB":
+                    return KnobSteps(a, c);
+                case "CRANE":
                     a.IsPress = true;
-                    if (a.Wanted != "up" && a.Wanted != "down") return "the state must be up or down";
-                    return AddStep(a, c, a.Wanted == "up" ? "AumentarPosicion" : "DisminuirPosicion", 1f);
+                    if (a.Wanted != "press") return "the state must be press";
+                    return AddStep(a, c, "OnPressed") ?? AddStep(a, c, "OnHold") ?? AddStep(a, c, "OnRelease");
             }
-            a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET";
+            a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.List == "things";
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
             if (!a.IsPress && (a.State == null || a.State.FieldType != typeof(bool))) return "cannot read the state";
             return AddStep(a, c, kind.Method);
+        }
+
+        private static string KnobSteps(Attempt a, MonoBehaviour c)
+        {
+            a.IsPress = true;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            float now, target;
+            if (!float.TryParse(KnobValue(c), System.Globalization.NumberStyles.Float, inv, out now)) return "cannot read the dial";
+            if (a.Wanted == "up" || a.Wanted == "down") target = now + (a.Wanted == "up" ? 1 : -1);
+            else if (!float.TryParse(a.Wanted, System.Globalization.NumberStyles.Float, inv, out target) || float.IsNaN(target)) return "the state must be a number, up or down";
+            object least = Get(c, "ValorMinimo"), most = Get(c, "ValorMaximo");
+            if (!(least is float) || !(most is float)) return "cannot read the dial's range";
+            if (target < (float)least || target > (float)most) return "the dial goes from " + Num((float)least) + " to " + Num((float)most);
+            return AddStep(a, c, "SetValor", target, 1f, true); // AumentarPosicion did nothing in the game
+        }
+
+        private static MonoBehaviour Player()
+        {
+            List<MonoBehaviour> all = Live("JugadorLocal");
+            all.RemoveAll(c => !c.isActiveAndEnabled);
+            return all.Count == 1 ? all[0] : null;
+        }
+
+        private static string PlayerSteps(Attempt a)
+        {
+            MonoBehaviour player = Player();
+            if (player == null) return "cannot find the player";
+            a.Holder = a.Button = player;
+            a.IsPress = true;
+            if (a.Control == "PLAYER/tablet") return a.Wanted == "on" || a.Wanted == "off" ? AddStep(a, player, "MostrarTablet", a.Wanted == "on") : "the state must be on or off";
+            if (a.Control == "PLAYER/drop") return a.Wanted == "press" ? AddStep(a, player, "SoltarObjetoEnSuelo", false) : "the state must be press"; // false: keep the game's checks
+            return "use PLAYER/tablet or PLAYER/drop";
+        }
+
+        private static string WalkSteps(Attempt a, MonoBehaviour to)
+        {
+            MonoBehaviour player = Player();
+            if (player == null) return "cannot find the player";
+            MonoBehaviour goal = null;
+            for (Transform t = to.transform; t != null && goal == null; t = t.parent)
+                foreach (MonoBehaviour c in t.GetComponents<MonoBehaviour>())
+                    for (Type type = c == null ? null : c.GetType(); type != null && goal == null; type = type.BaseType)
+                        if (type.FullName == "ObjetoInteractuable") goal = c;
+            if (goal == null) return "the game has no way to walk to this one";
+            a.Holder = a.Button = player;
+            a.WalkTo = goal.transform;
+            return AddStep(a, player, "DesplazarHasta", goal);
+        }
+
+        private static string Place(Transform t)
+        {
+            Vector3 p = t.position;
+            return p.x.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "," + p.y.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                + "," + p.z.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static string Held()
+        {
+            MonoBehaviour player = Player();
+            object item = player == null ? null : Get(player, "<ObjetoEnLaMano>k__BackingField");
+            var o = item as UnityEngine.Object;
+            return o == null ? "nothing" : o.name;
+        }
+
+        private static string PlayerJson()
+        {
+            MonoBehaviour player = Player();
+            if (player == null) return "{\"list\":\"player\",\"outcome\":\"failed\",\"detail\":\"cannot find the player\"}\n";
+            object bag = Get(player, "Mochila");
+            var items = bag == null ? null : Get(bag, "_elementos") as System.Collections.IList; // a plain List
+            var names = new List<string>();
+            if (items != null)
+                foreach (object item in items)
+                {
+                    var o = item as UnityEngine.Object;
+                    names.Add(Json(o != null ? o.name : item == null ? "?" : item.GetType().Name));
+                }
+            return "{\"list\":\"player\",\"outcome\":\"success\",\"place\":" + Json(Place(player.transform)) + ",\"holding\":" + Json(Held())
+                + ",\"backpack\":" + (items == null ? "null" : "[" + string.Join(",", names.ToArray()) + "]") + "}\n";
         }
 
         private static string SelectorSteps(Attempt a, MonoBehaviour c)
@@ -192,6 +314,7 @@ namespace ControlSwitch
                 string problem = AddStep(a, key, "PresionarBoton");
                 if (problem != null) return problem;
             }
+            foreach (Step step in a.Steps) step.Pause = KeySeconds;
             return null;
         }
 
@@ -204,7 +327,7 @@ namespace ControlSwitch
                     ParameterInfo[] p = m.GetParameters();
                     if (m.Name != method || m.IsStatic || m.IsGenericMethod || p.Length != args.Length) continue;
                     bool fits = true;
-                    for (int i = 0; i < p.Length; i++) if (p[i].ParameterType != args[i].GetType()) fits = false;
+                    for (int i = 0; i < p.Length; i++) if (!p[i].ParameterType.IsInstanceOfType(args[i])) fits = false;
                     if (fits) found = m;
                 }
             if (found == null) return "this control has no usable " + method + " method";
@@ -439,10 +562,11 @@ namespace ControlSwitch
         private static string ListJson(string what)
         {
             if (what == "dialog") return DialogJson();
-            if (what != "tablet" && what != "controls") return null;
+            if (what == "player") return PlayerJson();
+            if (what != "tablet" && what != "controls" && what != "things") return null;
             var all = new List<Found>();
             foreach (Kind kind in Kinds)
-                if (kind.Name == "TABLET" || kind.Name == "TOGGLE" ? what == "tablet" : what == "controls")
+                if (kind.List == what)
                     all.AddRange(what == "tablet" ? OnTablet(kind) : Controls(kind));
             all.Sort((x, y) => string.CompareOrdinal(x.Id, y.Id));
             var sb = new StringBuilder("{\"list\":").Append(Json(what)).Append(",\"outcome\":\"success\",\"controls\":[");
@@ -452,6 +576,7 @@ namespace ControlSwitch
                 sb.Append(i == 0 ? "\n" : ",\n").Append("{\"id\":").Append(Json(f.Id));
                 if (what == "tablet") sb.Append(",\"label\":").Append(Json(f.Label)).Append(",\"clickable\":").Append(true.Equals(Get(f.Control, "m_Interactable")) ? "true" : "false");
                 if (what != "tablet" || f.State != null) sb.Append(",\"state\":").Append(Json(GeneralState(f.Control, f.State)));
+                if (what == "things") sb.Append(",\"place\":").Append(Json(Place(f.Control.transform)));
                 if (what != "tablet") sb.Append(",\"active\":").Append(f.Control.isActiveAndEnabled ? "true" : "false");
                 if (true.Equals(Get(f.Control, "TieneProtector"))) sb.Append(",\"cover\":true");
                 if (f.Refusal != null) sb.Append(",\"refused\":").Append(Json(f.Refusal));

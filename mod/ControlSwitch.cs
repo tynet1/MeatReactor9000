@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.8.1";
+        internal const string Version = "0.9.0";
         private ControlServer server;
 
         private void Awake()
@@ -148,6 +148,7 @@ namespace ControlSwitch
             public float SpeedBefore;
             public readonly Queue<Step> Steps = new Queue<Step>(); // for the general ids
             public float NextStep;
+            public Transform WalkTo; // only for GO
             public int Changes;
             public float Start, LastChange;
 
@@ -245,7 +246,7 @@ namespace ControlSwitch
             if (a.Control == "LIST")
             {
                 string list = ListJson(a.Wanted);
-                if (list == null) return "the list must be controls, tablet or dialog";
+                if (list == null) return "the list must be controls, tablet, things, player or dialog";
                 Deliver(a, list, DateTime.UtcNow);
                 return null;
             }
@@ -333,11 +334,13 @@ namespace ControlSwitch
                 else
                 {
                     Step step = a.Steps.Dequeue();
-                    a.NextStep = now + StepSeconds;
+                    a.NextStep = now + step.Pause;
                     a.Start = now;
                     MonoBehaviour before = OpenDialog();
                     string title = DialogTitle(before);
-                    step.Method.Invoke(step.On, step.Args);
+                    object returned = step.Method.Invoke(step.On, step.Args);
+                    var routine = returned as System.Collections.IEnumerator; // walking takes many frames
+                    if (routine != null) step.On.StartCoroutine(routine);
                     // Only a window that this very call opened counts, not one the player opens a moment later.
                     MonoBehaviour dialog = OpenDialog();
                     if (dialog != null && (dialog != before || DialogTitle(dialog) != title))
@@ -555,11 +558,24 @@ namespace ControlSwitch
                 attempt = null;
                 a.After = ReadState(a);
                 MonoBehaviour dialog = OpenDialog();
-                Finish(a, "clicked", dialog != null ? "a confirmation window is open: see LIST dialog" : "read the plant to see what it did");
+                Kind kind = KindOf(a.Control);
+                bool known = a.Before != "unknown" && a.After != "unknown";
+                if (kind != null && kind.Name == "KNOB" && known && a.Before == a.After) Finish(a, "no_change", "the dial did not move");
+                else if (kind != null && kind.List == "things") Finish(a, "clicked", (known && a.Before == a.After ? "its state did not change" : "see its state") + "; the player holds " + Held());
+                else Finish(a, "clicked", dialog != null ? "a confirmation window is open: see LIST dialog" : "read the plant to see what it did");
                 return;
             }
             if (a.IsPress) return;
             string state = ReadState(a);
+            if (a.WalkTo != null)
+            {
+                if (state != a.After) { a.After = state; a.LastChange = now; a.Changes++; }
+                if (now - a.LastChange < PressWatchSeconds && now - a.Start < WalkSeconds) return;
+                attempt = null;
+                float metres = Vector3.Distance(a.Holder.transform.position, a.WalkTo.position);
+                Finish(a, metres <= NearMetres ? "success" : "failed", "now " + Num(metres) + " m away");
+                return;
+            }
             if (state != a.After)
             {
                 a.Changes++;
@@ -590,7 +606,7 @@ namespace ControlSwitch
 
         private static string ReadState(Attempt a)
         {
-            if (a.IsGeneral) return a.Control.StartsWith("DIALOG/", StringComparison.Ordinal) ? (OpenDialog() == null ? "closed" : "open") : GeneralState(a.Holder, a.State);
+            if (a.IsGeneral) return a.WalkTo != null ? Place(a.Holder.transform) : a.Control.StartsWith("DIALOG/", StringComparison.Ordinal) ? (OpenDialog() == null ? "closed" : "open") : GeneralState(a.Holder, a.State);
             if (a.IsTrim) return Num(TurbineNumber(a.Holder, "_lastRPM"));
             if (a.IsRequest) return RequestState(a.Holder);
             bool v = (bool)a.State.GetValue(a.Holder);
@@ -820,6 +836,7 @@ namespace ControlSwitch
                 foreach (Assembly other in AppDomain.CurrentDomain.GetAssemblies()) if (type == null) type = other.GetType(name, false);
                 sb.Append(name).Append(type == null ? ": not found\n" : " : " + type.BaseType + "\n");
                 if (type == null) continue;
+                foreach (Type e in type.GetNestedTypes(Declared)) if (e.IsEnum) sb.Append("  Enum ").Append(e.Name).Append(": ").Append(string.Join(", ", Enum.GetNames(e))).Append('\n');
                 foreach (MemberInfo m in type.GetMembers(Declared))
                 {
                     if (!(m is FieldInfo) && !(m is MethodBase)) continue;
