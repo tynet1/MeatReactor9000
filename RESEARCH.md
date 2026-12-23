@@ -36,7 +36,7 @@ Started in game from the tablet: Status, then "Start webserver". The developer c
 
 nuclearesOA-API's schema lists 276 fields: core, control rods, primary and secondary coolant, steam generators, turbines, condenser, chemistry, fuel, resistor banks, power and weather. Useful for this project:
 
-- Run identity: `GAME_VERSION`, `GAME_DIFFICULTY` (-1 Apprentice, 0 Easy, 1 Normal, 2 Advanced, per auto_nuke)
+- Run identity: `GAME_VERSION`, `GAME_DIFFICULTY` (-1 Apprentice, 0 Easy, 1 Normal, 2 Advanced, per auto_nuke; a Sandbox game also read 0)
 - Freshness: `TIME_STAMP`, `TIME`, `TIME_DAY`, `GAME_SIM_SPEED` (auto_nuke treats 0 as paused)
 - Scoring candidates: `GENERATOR_n_KW`, `POWER_DEMAND_MW`, `CORE_INTEGRITY`, `CORE_WEAR`, `ALARMS_ACTIVE`
 
@@ -199,7 +199,7 @@ What we learned about control:
 
 ### First start without hands
 
-On 2026-12-23 a new game went from cold to the grid through the mod and the webserver only, in 23 min 44 s from the first command. Nobody touched the game. It wasn't one clean run: the scripts were stopped and fixed three times.
+On 2026-12-23 a new Sandbox game went from cold to the grid through the mod and the webserver only, in 23 min 44 s from the first command. Nobody touched the game. It wasn't one clean run: the scripts were stopped and fixed three times.
 
 - **Rod banks:** this plant had three, and the script waited for nine.
 - **Fuel:** its core has three bays. With one block it didn't start; with three it started at rod position 96.
@@ -207,7 +207,7 @@ On 2026-12-23 a new game went from cold to the grid through the mod and the webs
 
 It then ran for five minutes without alarms, between about 17 and 24 MW, because the steam valve only takes whole percents. The final scripts have not yet done a start in one go.
 
-An earlier try, on a plant with three complete loops and nine fuel bays, loaded one block and the core didn't start. The number of blocks is the likely reason. `GAME_DIFFICULTY` read 2 there and the tablet's checklist said Advanced; it read 0 in the game above and 1 in the 2026-12-22 one. Plants differ between new games, so a benchmark should compare AI players on the same save.
+An earlier try, on a plant with three complete loops and nine fuel bays, loaded one block and the core didn't start. The number of blocks is the likely reason. `GAME_DIFFICULTY` read 2 there and the tablet's checklist said Advanced. It read 0 in the Sandbox game above, so 0 doesn't always mean Easy, and 1 in the 2026-12-22 Normal game. The two start times come from different modes and plants, so don't compare them directly. Plants differ between new games, so a benchmark should compare AI players on the same save.
 
 ### Resistor bank limit
 
