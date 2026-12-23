@@ -5,9 +5,8 @@ A small [BepInEx](https://github.com/BepInEx/BepInEx) mod that lets a program op
 ## Read this first
 
 - **The game's license forbids modifying it.** Tyler chose to accept that risk for this project. Decide for yourself before installing. See [terms](../RESEARCH.md#terms).
-- **ControlSwitch 0.6.0 has never been run in the game.** It compiles, and an earlier version (0.5.0) worked. See [what has been tested](#what-has-been-tested).
-- **Back up your saves.** With `--live`, the scripts run the plant by themselves and can damage it.
-- The source names the game's own classes, fields and controls, found by looking at live objects while it ran. It contains no game code, and there are no game files or built plugins here.
+- **Back up your saves.** Requests act on the running plant and can damage it, and they can kill the player.
+- The source names the game's own classes, fields and controls, found by looking at live objects and names while it ran. It contains no game code, and there are no game files or built plugins here.
 
 The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and doesn't use anything in this folder.
 
@@ -15,7 +14,10 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 
 | File | What it does |
 |---|---|
-| `ControlSwitch.cs` | Plugin. Operates one allowed control per request |
+| `ControlSwitch.cs` | Plugin. Takes requests and carries them out one at a time |
+| `AnyControl.cs` | Part of ControlSwitch: finds every control, item and tablet button and gives it an id |
+| `Walking.cs` | Part of ControlSwitch: walks the player to a control or item |
+| `ControlServer.cs` | Part of ControlSwitch: the same requests over HTTP |
 | `ControlExplorer.cs` | Plugin. Read-only: writes the fields of live objects to a file |
 | `build.ps1` | Builds both plugins |
 | `nuc.py` | Shared webserver, mod and log code |
@@ -31,7 +33,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 
 1. Close the game and back up your saves.
 2. Install BepInEx 5 for 64-bit Mono games (5.4.23.5 was used) in the game folder.
-3. Build with `.\build.ps1 -Csc <path to csc.exe>`. The script's header says where to get the compiler. It has not been run yet: the plugins used so far were built by hand with the same options.
+3. Build with `.\build.ps1 -Csc <path to csc.exe>`. The script's header says where to get the compiler.
 4. Copy the two DLLs into `BepInEx\plugins` and start the game.
 
 If Windows blocks a file, remove it. Don't turn protection off for this.
@@ -40,24 +42,45 @@ To switch the mod off, close the game and rename `winhttp.dll` in the game folde
 
 ## Using ControlSwitch
 
-Write `<control> <state>` to a temporary file in `BepInEx\ControlSwitch`, then rename it to `request.txt`. The answer is a JSON file in `BepInEx\ControlSwitch\results`.
+A request is one line, `<control> <state>`, sent one of two ways:
+
+- **HTTP:** `POST http://127.0.0.1:8787/request` with the line as the body and the token in an `X-Token` header. The answer is the result as JSON. The token is made on first start, in `BepInEx\config\local.controlswitch.cfg`. Keep it secret.
+- **File:** write the line to a temporary file in `BepInEx\ControlSwitch` and rename it to `request.txt`. The result appears in `BepInEx\ControlSwitch\results`.
+
+Get ids from a list. Don't make them up:
+
+| Request | Gives |
+|---|---|
+| `LIST controls` | Switches, levers, buttons, selectors, dials, keypads |
+| `LIST things` | Items, part slots, doors, crane buttons |
+| `LIST tablet`, `LIST backpack`, `LIST dialog` | What is on the open tablet page, backpack or confirmation window |
+| `LIST player` | Where the player is, and what they hold and carry |
+
+| Request | Does |
+|---|---|
+| `KEY/<id> on`, `LEVER/<id> off`, `TOGGLE/<id> on` | Sets a switch |
+| `BUTTON/<id> press`, `TABLET/<id> press`, `BACKPACK/<id> press` | Presses a button |
+| `SELECTOR/<id> 2`, `KNOB/<id> 40` | Turns a selector or dial |
+| `ITEM/<id> press`, `PARTSLOT/<id> press`, `DOOR/<id> press` | Clicks a thing. The player must be close to items and slots |
+| `GO/<any id> near` | Walks there, at the game's walking speed. `PLAYER/stop press` ends it |
+| `PLAYER/tablet on`, `PLAYER/backpack on`, `PLAYER/speed FAST` | Opens the tablet or backpack, sets the game speed |
+| `DIALOG/text <value>`, `DIALOG/accept press` | Answers a confirmation window, only one that a request opened |
+
+These named controls have extra checks and should be used instead of the general ids:
 
 | Control | States |
 |---|---|
-| `REF_INICIAR_CIRCULACION_01` to `_03` (core pumps) | `on`, `off` |
-| `CON_INICIAR_CIRCULACION_01` to `_03` (secondary pumps) | `on`, `off` |
-| `PRE_CALENTADORES` (pressurizer heating), `PRESURIZADOR_TERMOSTATO` (thermostat) | `on`, `off` |
-| `SUMINISTRO_EXTERNO_EN_DISTRIBUCION` (external power) | `on`, `off` |
-| `BREAKER_1` to `BREAKER_3` | `open`, `close` |
-| `PANEL_REFRIGERANTE`, `PANEL_PRESURIZADOR`, `PANEL_NUCLEO`, `PANEL_CONDENSADOR`, `PANEL_EVAPORADOR`, `PANEL_GENERADOR`, `PANEL_COMBUSTIBLE`, `PANEL_BARRASCONTROL` (panel power) | `on` |
+| `BREAKER_1` to `BREAKER_3` | `open`, `close`. Closing waits up to 30 seconds for the generator to be in sync |
 | `RPM_1` to `RPM_3` (generator speed, one press) | `raise`, `lower` |
 | `START_OPERATIONS` (needs the tablet's communications screen open, in English) | `request` |
 
-- Closing a breaker waits up to 30 seconds for the generator to be in sync, and doesn't click if that never happens.
-- `outcome` is `success`, `no_change`, `refused`, `not_clicked`, `failed`, `unknown` or `error`, with the reason in `detail`.
-- Requests are files, so the program has to run on the game's PC. There is no network route yet.
+`outcome` is `success`, `clicked` (pressed, but read the plant to see what it did), `no_change`, `refused`, `not_clicked`, `failed`, `unknown` or `error`, with the reason in `detail`.
 
-ControlExplorer works the same way in `BepInEx\ControlExplorer`: `request.txt` holds a regular expression matched against object paths and component names, and the result is a `scan-001.tsv` file. A scan can make the game hitch.
+**Refused on purpose:** saving, loading, multiplayer and difficulty; parts of a resistor bank that is still connected, because touching one kills the player; fuses and electrical panel boxes, whose state can't be read safely yet; and keypads with a decimal digit. The `Blocked` setting refuses more ids, for example for a benchmark run.
+
+**Reaching it from another computer:** the server listens on this PC only until `Address` in the settings file is changed. The token travels unencrypted, so use it only on a network you trust.
+
+ControlExplorer works with files in `BepInEx\ControlExplorer`: `request.txt` holds a regular expression matched against object paths and component names, and the result is a `scan-001.tsv` file. A scan can make the game hitch.
 
 ## Using the scripts
 
@@ -76,15 +99,22 @@ A file named `stop` makes the driver send nothing more; the guard carries on. Re
 
 ## What has been tested
 
-| Part | In the game | Offline only |
+In the game, on V 2.2.26.229:
+
+| Works | Not working or not proven yet |
+|---|---|
+| Starting the webserver from the tablet, with its confirmation window | Fitting a resistor block |
+| Key switches, push buttons, selectors, doors, the elevator, a dial | Keypads and the crane |
+| Opening and closing the tablet, and all its allowed pages | Hand valves and transformer levers: their state doesn't read reliably |
+| Walking up to 160 m, through doors and between floors | Opening the backpack by request, and game speed |
+| Picking up items | Fuses, panel boxes and filler caps: refused for now |
+| Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
+
+| Script | In the game | Offline only |
 |---|---|---|
-| ControlSwitch | 0.5.0: core pumps 1 and 3, secondary pump 3, pressurizer heating and thermostat, external power, breaker 3 | 0.6.0 compiles. New in it: panel power, RPM, and the Start Operations fix |
-| Same code, untried | | Core pump 2, secondary pumps 1 and 2, breakers 1 and 2 |
 | `drive.py` | An earlier version did one startup, 21 min 4 s to the grid, with some steps by hand | The current order of steps |
 | `power.py` | Holding a steady plant | Climbing with a working resistor bank, and its bank limits |
-| `guard.py` | Ran alongside | Its limits |
-
-The panel levers' click method is a guess that the plugin checks when the game loads; if it's wrong, those requests are refused.
+| `guard.py` | Ran alongside, never had to act | Its limits |
 
 Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
 

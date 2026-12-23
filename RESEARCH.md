@@ -159,11 +159,15 @@ No webserver command was found for the controls below. "Works" means the [mod](m
 | Pressurizer heating and thermostat | Works |
 | Generator breakers | Works on breaker 3, open and close; 1 and 2 are untried |
 | External power supply switch | Works |
-| Panel power levers, off in a new game | Added in 0.6.0, not yet run in the game |
-| Generator RPM raise and lower | Added in 0.6.0, not yet run in the game |
-| Start Operations in the communications app | 0.5.0 refused to press it; the 0.6.0 fix has not been run in the game |
+| Panel power levers, off in a new game | Added, not yet tried in the game |
+| Generator RPM raise and lower | Added, not yet tried in the game |
+| Start Operations in the communications app | 0.5.0 refused to press it; the fix has not been tried in the game |
 
-Two steps still need a person: starting the webserver, and opening the communications app so that its button exists.
+On 2026-12-23 (UTC) later versions added nearly everything else a player touches: the tablet, every switch, button, selector and dial, doors, the elevator, walking and picking up items. The [mod's readme](mod/README.md#what-has-been-tested) lists what works. A program can now start the webserver by itself.
+
+- **Resistor bank slots are deadly while the bank is connected.** Touching one killed the player. The control room switch `RESISTOR_01` disconnects the bank, and a slot touched after that did no harm.
+- **The repair robot's resistor bank job is locked** behind a one-time 50,000 prestige points, plus 1,500 for each start.
+- **"Continue" doesn't always load the newest save.** Load the save by name.
 
 ### Fast startup in a new game
 
@@ -205,6 +209,6 @@ A safe continuous load is not known. The game lists 400 MW as this one-loop plan
 
 1. Repeat the running-reactor reload several more times, and for longer, to measure the usual spread.
 2. See what `TIME_STAMP` does at midnight.
-3. Run mod 0.6.0 in the game and test its new controls.
+3. Finish testing the mod: fitting parts, the crane, keypads, and the panel levers in a new game.
 4. Find a load the resistor bank can hold.
 5. Find out how fast the game can run with control scripts attached. 2x and 4x worked apart from the rod move above.
