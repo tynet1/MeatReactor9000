@@ -131,7 +131,7 @@ In the game, on V 2.2.26.229:
 | Script | In the game | Offline only |
 |---|---|---|
 | `drive.py` | An earlier version did one startup, 21 min 4 s to the grid, with some steps by hand | The current order of steps |
-| `power.py` | Its forerunner went from 24 to 40 MW in 20 minutes and held it for 30 | This tidied version, and its limits |
+| `power.py` | Its forerunner went from 24 to 40 MW in 20 minutes and held it until the game was closed | This tidied version, and its limits |
 | `guard.py` | Ran alongside, never had to act | Its limits |
 
 Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
