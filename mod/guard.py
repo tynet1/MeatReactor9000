@@ -5,7 +5,7 @@
 Polls every 0.25 s, for time skips. Three bad readings in a row trip it. Failed reads are ignored: they neither count nor reset the count.
 A stopped secondary pump must read so for 10 seconds, because the pump needs time to start. New alarms are written to the log.
 Once tripped it stays tripped and keeps ordering 100 until that reads back, and again if anything lowers it.
-The rods count as in only when all nine banks are. If a bank does not follow, it switches on the all-banks key through the mod.
+The rods count as in only when all installed banks are. If a bank does not follow, it switches on the all-banks key through the mod.
 Loops 1 and 2 are watched too, each only while one of its pumps is ordered to run or its generator is on the grid.
 A file called guard-test makes it do one practice insertion without staying tripped.
 """
@@ -23,7 +23,7 @@ STATUS = "guard-status.json"  # its latest reading, so that others can see it re
 
 def rods(r):
     """The least inserted rod bank, ordered or actual, or None."""
-    known = [x for x in (num(r.get(n)) for n in ["RODS_POS_ORDERED", "RODS_POS_ACTUAL"] + nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL) if x is not None]
+    known = [x for x in (num(r.get(n)) for n in ["RODS_POS_ORDERED", "RODS_POS_ACTUAL"] + nuc.BANKS_ORDERED[:nuc.installed(r)] + nuc.BANKS_ACTUAL) if x is not None]
     return min(known) if known else None
 
 

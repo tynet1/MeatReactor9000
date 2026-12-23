@@ -18,7 +18,7 @@ class Sim:
                       RODS_POS_ACTUAL=100.0, COOLANT_SEC_2_LIQUID_VOLUME=39000.0, CONDENSER_PRESSURE=1.0, MSCV_2_OPENING_ACTUAL=100.0,
                       GENERATOR_2_BREAKER=True, VACUUM_RETENTION_TANK_VOLUME=1000.0, CONDENSER_VACUUM_PUMP_MODE="STARTUP",
                       GENERATOR_0_BREAKER=True, GENERATOR_1_BREAKER=True, EMERGENCY_GENERATOR_1_MODE="MANUAL", PRESSURIZER_PRESSURE=1.0, PRESSURIZER_TEMPERATURE=15.0, STEAM_TURBINE_2_INSTALLED=True)
-        self.s.update({n: 100.0 for n in nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL}); self.key_works = True; self.unreadable = None; self.moved_unlinked = False; self.answer_at = 60; self.city = None; self.history = False
+        self.s.update({n: 100.0 for n in nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL}); self.key_works = True; self.unreadable = None; self.only_three = False; self.more_bays = 0; self.bad_load = False; self.s.update({f"CORE_BAY_{i}_STATE": 0 for i in range(2, 10)}); self.moved_unlinked = False; self.answer_at = 60; self.city = None; self.history = False
         self.want = {"rods": 100.0, "mscv": 100.0, "bypass": 0.0, "core": 0.0, "sec": 0.0}
         self.starts_at = 97.0; self.mods, self.water_at, self.fuel_at, self.hot = set(), None, None, 1.0
         self.max_rpm = 0; self.no_power = False; self.offset = -9; self.early = []; self.screen = True; self.tablet = self.page = False; self.requested = False; self.closed_at = None
@@ -64,7 +64,10 @@ class Sim:
     def read(self, names=None):
         self.reads += 1
         if self.down: raise nuc.Down("made-up failure")
-        return {k: v for k, v in self.s.items() if k != self.unreadable}
+        while self.more_bays: self.s[f"CORE_BAY_{self.more_bays + 1}_STATE"] = 2; self.more_bays -= 1
+        out = {k: v for k, v in self.s.items() if k != self.unreadable}
+        if self.only_three: out.update(few)
+        return out
 
     def post(self, name, value):
         assert name in nuc.COMMANDS and self.s["GAME_SIM_SPEED"], (name, value)
@@ -75,6 +78,8 @@ class Sim:
             for n in nuc.BANKS_ORDERED[:9 if linked else 1]: s[n] = float(value)
         elif name == "MSCV_2_OPENING_ORDERED": self.want["mscv"] = float(value)
         elif name == "STEAM_TURBINE_2_BYPASS_ORDERED": self.want["bypass"] = float(value)
+        elif name in ("CORE_BAY_2_FUEL_LOADING", "CORE_BAY_3_FUEL_LOADING"):
+            s[name.replace("FUEL_LOADING", "STATE")] = 1; self.bad_load |= s["RODS_POS_ACTUAL"] < 99.8
         elif name == "CORE_BAY_1_FUEL_LOADING": self.fuel_at = self.fuel_at or self.clock.t + 40
         elif name == "CORE_OPERATION_MODE": s[name] = 1
         elif name == "CONDENSER_VACUUM_PUMP_START_STOP": s["CONDENSER_VACUUM_PUMP_ACTIVE"] = True
@@ -156,7 +161,7 @@ def run(minutes, event=None, guard_until=1e9, hot=1.0, approved=0, **setup):
         sim.mod = lambda control, state, timeout: sim.press(control, state)  # the guard's own request
         guard.time = type("T", (), {"time": staticmethod(lambda: clock.t)})
         g, dr = guard.Guard(sim, glog, folder), drive.Driver(sim, log, folder, mod_call=SimCall, wall=lambda: clock.t)
-        sim.min_rods = 100; sim.volumes = []; sim.max_rise = 0
+        sim.min_rods = 100; sim.volumes = []; sim.max_rise = 0; sim.max_temp = 0
         for i in range(int(minutes * 60)):
             clock.t = float(i)
             sim.s["TIME_STAMP"] = 546 + i / 10
@@ -164,7 +169,7 @@ def run(minutes, event=None, guard_until=1e9, hot=1.0, approved=0, **setup):
             if event: event(i, sim)
             if i % 3 == 0 and i < guard_until: g.poll()
             dr.tick(1)
-            sim.min_rods = min(sim.min_rods, sim.s["RODS_POS_ACTUAL"]); sim.volumes.append(sim.s["COOLANT_SEC_2_LIQUID_VOLUME"])
+            sim.max_temp = max(sim.max_temp, sim.s["CORE_TEMP"]); sim.min_rods = min(sim.min_rods, sim.s["RODS_POS_ACTUAL"]); sim.volumes.append(sim.s["COOLANT_SEC_2_LIQUID_VOLUME"])
         sim.tripped = (folder / guard.TRIP).exists()
         sim.close_file = (folder / drive.CLOSE_FILE).read_text() if (folder / drive.CLOSE_FILE).exists() else None
         guard.time = time
@@ -251,6 +256,13 @@ sim, dr, log, glog = run(20, key_works=False)
 check("key does not work: rods and fuel are not touched", not any(n in ("RODS_ALL_POS_ORDERED", "CORE_BAY_1_FUEL_LOADING") for _, n, _ in sim.posts) and "waiting_for_all_rod_banks" in log.kinds() and "STUCK_mod_switch" in log.kinds())
 sim, dr, log, glog = run(20, unreadable=nuc.BANKS_ACTUAL[4])
 check("a bank that can't be read: rods and fuel are not touched", not any(n in ("RODS_ALL_POS_ORDERED", "CORE_BAY_1_FUEL_LOADING") for _, n, _ in sim.posts))
+few = dict(RODS_QUANTITY=24, **{n: None for n in nuc.BANKS_ACTUAL[3:]})
+check("three banks: the other six are not waited for, but a missing third is", nuc.banks({**Sim(Clock()).s, **few}) == [100.0] * 3 and nuc.banks({**Sim(Clock()).s, **few, nuc.BANKS_ACTUAL[2]: None}) is None and nuc.banks({**Sim(Clock()).s, **few, "RODS_QUANTITY": None}) is None)
+sim, dr, log, glog = run(45, only_three=True)
+check("three banks: reaches the grid", "ON_GRID" in log.kinds() and not sim.moved_unlinked)
+sim, dr, log, glog = run(60, only_three=True, more_bays=2, hot=3.0)
+check("three fuel blocks: all loaded once, with the rods in, before the core starts", sorted(n for _, n, _ in sim.posts if "FUEL" in n) == [f"CORE_BAY_{i}_FUEL_LOADING" for i in (1, 2, 3)] and not sim.bad_load and [d["bays"] for k, d in log.rows if k == "fuel_in"] == [[1, 2, 3]] and "ON_GRID" in log.kinds())
+check("three fuel blocks: finer steps, never past 94, core never above 335", sim.min_rods >= 93.9 and sim.max_temp < 335 and not sim.tripped, (round(sim.min_rods, 2), round(sim.max_temp)))
 def jam(i, s): s.s[nuc.BANKS_ACTUAL[4]] = 100.0
 sim, dr, log, glog = run(20, jam)
 check("a bank that stays behind: no fuel", not any(n == "CORE_BAY_1_FUEL_LOADING" for _, n, _ in sim.posts) and "STUCK_rods_do_not_reach_98" in log.kinds())

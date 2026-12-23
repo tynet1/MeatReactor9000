@@ -19,7 +19,7 @@ COMMANDS = {
     "STEAM_TURBINE_2_BYPASS_ORDERED", "MSCV_2_OPENING_ORDERED",
     "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE", "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE",
     "CONDENSER_VACUUM_PUMP_START_STOP", "CONDENSER_VACUUM_PUMP_MODE",
-    "EMERGENCY_GENERATOR_1_MODE", "EMERGENCY_GENERATOR_1_START_STOP", "RESISTOR_BANK_01_SWITCH", "CORE_OPERATION_MODE", "CORE_BAY_1_FUEL_LOADING", "RODS_ALL_POS_ORDERED",
+    "EMERGENCY_GENERATOR_1_MODE", "EMERGENCY_GENERATOR_1_START_STOP", "RESISTOR_BANK_01_SWITCH", "CORE_OPERATION_MODE", *(f"CORE_BAY_{i}_FUEL_LOADING" for i in range(1, 10)), "RODS_ALL_POS_ORDERED",
 }
 
 NAMES = """GAME_SIM_SPEED TIME TIME_STAMP ALARMS_ACTIVE CORE_TEMP CORE_PRESSURE CORE_INTEGRITY CORE_WEAR CORE_STATE
@@ -42,7 +42,8 @@ RESISTOR_BANK_01_SWITCH RESISTOR_BANKS_MAIN_SWITCH POWER_FROM_TURBINE_KW POWER_F
 EMERGENCY_GENERATOR_1_MODE EMERGENCY_GENERATOR_1_STATUS EMERGENCY_GENERATOR_1_FUEL EMERGENCY_GENERATOR_POWER_OUTPUT_KW""".split()
 BANKS_ORDERED = [f"ROD_BANK_POS_{i}_ORDERED" for i in range(9)]
 BANKS_ACTUAL = [f"ROD_BANK_POS_{i}_ACTUAL" for i in range(9)]
-NAMES += BANKS_ORDERED + BANKS_ACTUAL
+NAMES += BANKS_ORDERED + BANKS_ACTUAL + ["RODS_QUANTITY"] + [f"CORE_BAY_{i}_STATE" for i in range(2, 10)]
+RODS_PER_BANK = 8  # 72 rods in a plant with nine banks, 24 in one with three
 for _i in (0, 1):  # loops 1 and 2, for the guard
     NAMES += [f"COOLANT_{c}_CIRCULATION_PUMP_{_i}_{v}" for c in ("CORE", "SEC") for v in ("ORDERED_SPEED", "SPEED")]
     NAMES += [f"COOLANT_SEC_{_i}_LIQUID_VOLUME", f"GENERATOR_{_i}_BREAKER"]
@@ -71,9 +72,25 @@ def is_true(v):
     return str(v).strip().lower() in ("true", "1", "1.0")
 
 
+def installed(r):
+    """How many rod banks there are, from the number of rods; all nine when that is not clear."""
+    n = (num(r.get("RODS_QUANTITY")) or 0) / RODS_PER_BANK
+    return int(n) if n in range(1, 10) else 9
+
+
+def blocks(r):
+    """How many fuel blocks are in the core. Each rod step does that many times as much, so steps are divided by it."""
+    return max(1, sum(num(r.get(f"CORE_BAY_{i}_STATE")) == 1 for i in range(1, 10)))
+
+
+def out_limit(r, limit=90.0):
+    """The furthest the rods may come out: 90 with one block, less with more (94 with three)."""
+    return 96 - (96 - limit) / blocks(r)
+
+
 def banks(r, names=BANKS_ACTUAL):
-    """The nine rod bank positions, or None unless all can be read. 100 is fully in."""
-    out = [num(r.get(n)) for n in names]
+    """The positions of the installed rod banks, or None unless all can be read. 100 is fully in."""
+    out = [num(r.get(n)) for n in names[:installed(r)]]
     return None if None in out else out
 
 

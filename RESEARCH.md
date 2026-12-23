@@ -159,15 +159,18 @@ No webserver command was found for the controls below. "Works" means the [mod](m
 | Pressurizer heating and thermostat | Works |
 | Generator breakers | Works on breaker 3, open and close; 1 and 2 are untried |
 | External power supply switch | Works |
-| Panel power levers, off in a new game | Added, not yet tried in the game |
-| Generator RPM raise and lower | Added, not yet tried in the game |
-| Start Operations in the communications app | 0.5.0 refused to press it; the fix has not been tried in the game |
+| Panel power levers, off in a new game | Works |
+| Generator RPM raise and lower | In the script for the hands-free start below; not checked separately |
+| Start Operations in the communications app | Works |
 
-On 2026-12-23 (UTC) later versions added nearly everything else a player touches: the tablet, every switch, button, selector and dial, doors, the elevator, walking and picking up items. The [mod's readme](mod/README.md#what-has-been-tested) lists what works. A program can now start the webserver by itself.
+On 2026-12-23 the mod was extended to nearly everything else a player touches: the webserver's own start button, the tablet, switches, selectors, keypads, doors, walking, items and the crane. It fitted resistor blocks and swapped a fuel block without hands. The [mod's readme](mod/README.md#what-has-been-tested) lists what works and what doesn't.
 
 - **Resistor bank slots are deadly while the bank is connected.** Touching one killed the player. The control room switch `RESISTOR_01` disconnects the bank, and a slot touched after that did no harm.
 - **The repair robot's resistor bank job is locked** behind a one-time 50,000 prestige points, plus 1,500 for each start.
 - **"Continue" doesn't always load the newest save.** Load the save by name.
+- **A new game links only one rod bank.** An order for all rods moves that bank alone until the all-banks key is on.
+- **Stopping the turbine cuts the plant's own power** until a small backup diesel starts, unless external power is on first.
+- **The secondary pump can fail on a long unattended run.** Loop 3's blew after more than a day of plant time, with earlier alarms unanswered. The cause isn't known.
 
 ### Fast startup in a new game
 
@@ -194,6 +197,18 @@ What we learned about control:
 - **The main steam valve takes whole numbers only.** Each 1% is about 5.9 MW, so 3% gives 17.7 MW and 4% about 23.7 MW.
 - **Rods are very strong.** Moving from 93 to 92 with the core at 297 °C raised it to 330 °C in 27 real seconds at 4x game speed.
 
+### First start without hands
+
+On 2026-12-23 a new game went from cold to the grid through the mod and the webserver only, in 23 min 44 s from the first command. Nobody touched the game. It wasn't one clean run: the scripts were stopped and fixed three times.
+
+- **Rod banks:** this plant had three, and the script waited for nine.
+- **Fuel:** its core has three bays. With one block it didn't start; with three it started at rod position 96.
+- **Overheating:** with three blocks a rod step does about three times as much. The core reached 371 °C, and the separate guard script put the rods in. Core integrity stayed at 100%.
+
+It then ran for five minutes without alarms, between about 17 and 24 MW, because the steam valve only takes whole percents. The final scripts have not yet done a start in one go.
+
+An earlier try, on a plant with three complete loops and nine fuel bays, loaded one block and the core didn't start. The number of blocks is the likely reason. `GAME_DIFFICULTY` read 2 there and the tablet's checklist said Advanced; it read 0 in the game above and 1 in the 2026-12-22 one. Plants differ between new games, so a benchmark should compare AI players on the same save.
+
 ### Resistor bank limit
 
 The bank burns whatever is generated above demand. Bank 1 reads 90 MW of capacity, but it failed on 2026-12-22 with about 74 MW going into it, when total output reached 100.5 MW.
@@ -201,14 +216,14 @@ The bank burns whatever is generated above demand. Bank 1 reads 90 MW of capacit
 - Capacity fell from 90 to 68, 34 and then 0 MW in about 90 seconds. That matches losing its four 34 MW blocks one at a time.
 - The first drop came with the bank at only 62 °C, before the overheat alarm at 73.6 °C.
 - Backing off by one step was not enough. Output has to go below demand at the first drop.
-- The in-game repair bot restored the bank, but its resistor blocks must be refitted by hand.
+- The in-game repair bot restored the bank, but the player has to refit its resistor blocks.
 
-A safe continuous load is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
+On 2026-12-23, with two new blocks, it took 22 MW at 34 to 36 °C for about half an hour, at 40 MW total output, and kept its 68 MW capacity. A safe limit above that is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
 
 ## Live checks still needed
 
 1. Repeat the running-reactor reload several more times, and for longer, to measure the usual spread.
 2. See what `TIME_STAMP` does at midnight.
-3. Finish testing the mod: fitting parts, the crane, keypads, and the panel levers in a new game.
-4. Find a load the resistor bank can hold.
+3. Do a cold start in one go with the current scripts, then one with three loops.
+4. Find how much more than 22 MW the resistor bank can hold.
 5. Find out how fast the game can run with control scripts attached. 2x and 4x worked apart from the rod move above.

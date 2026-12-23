@@ -97,7 +97,7 @@ class Power:
         why = self.outside(r, t, rods, water, steam, capacity)
         if why:
             self.back_off(why)
-        self.move_rods(t, core, rods)
+        self.move_rods(t, core, rods, r)
         self.move_feed(t, water, flow, pump)
         self.move_bypass(t, steam)
         self.move_valve(t, core, steam, valve, made, taken, v("POWER_DEMAND_MW"), capacity)
@@ -142,7 +142,7 @@ class Power:
         )
         return next((text for bad, text in checks if bad), None)
 
-    def move_rods(self, t, core, rods):
+    def move_rods(self, t, core, rods, r={}):
         d30, d15, d3 = self.change(1, 30), self.change(1, 15), self.change(1, 3)
         since = t - self.rods_at
         if since > 12 and abs(rods - self.rods) > 0.06 and t - self.rods_resent > 12:  # the order may have been lost
@@ -154,7 +154,7 @@ class Power:
         elif d3 is not None and d3 > 6 and since > 5:
             back = 0.5
         elif core > 315 and (d30 or 0) > -0.5 and since > 30:
-            back = 0.5
+            back = round(0.5 / nuc.blocks(r), 2)
         elif core > 295 and d15 is not None and d15 > 0 and core + 2 * d15 > 320 and since > 30:
             back = 0.3
         if back:
@@ -165,8 +165,9 @@ class Power:
             return
         ahead = core + 2 * d15
         out = 0.5 if ahead < 290 else 0.3 if ahead < 300 else 0.1 if ahead < 305 else 0
-        if out and self.rods > ROD_OUT_LIMIT:
-            self.set_rods(t, max(ROD_OUT_LIMIT, self.rods - out), core)
+        limit = nuc.out_limit(r, ROD_OUT_LIMIT)
+        if out and self.rods > limit:
+            self.set_rods(t, round(max(limit, self.rods - out / nuc.blocks(r)), 2), core)
 
     def set_rods(self, t, to, core):
         to = round(to, 1)

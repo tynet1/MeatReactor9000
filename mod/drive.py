@@ -3,6 +3,7 @@
     py -3.12 drive.py             only compares the plant with the last startup; sends nothing
     py -3.12 drive.py --live      runs the startup (guard.py --live must already be running)
     --any-plant                   also on a plant it was not built for: another difficulty, or other loops complete
+    --hot                         continues with a hot core after a shutdown, without the practice insertion
     --start-rods 93               where to look first for the rod position at which the core starts (96)
 
 Everything runs side by side in tick(), once a second; each part looks at the readings and decides for itself.
@@ -139,7 +140,7 @@ class Driver:
         self.key_on, self.banks_ok = False, False
         # Where the search for the start point begins, and the running position, 3 further out than the start point: see do_rods.
         self.start_at = float(sys.argv[sys.argv.index("--start-rods") + 1]) if "--start-rods" in sys.argv else 96.0
-        self.base = 93.0
+        self.base, self.hot = 93.0, "--hot" in sys.argv
         self.core_pump_on, self.cycled = None, False
         self.trim_call, self.trims, self.next_trim = None, 0, 0.0
         self.switch_tries, self.call = 0, None
@@ -187,7 +188,7 @@ class Driver:
         return self.order("RODS_ALL_POS_ORDERED", pos, each is not None and all(abs(x - pos) <= 0.05 for x in each))
 
     def banks_ready(self):
-        """Nothing moves the rods before the all-banks key is on and all nine banks read the same."""
+        """Nothing moves the rods before the all-banks key is on and all installed banks read the same."""
         if not self.banks_ok and self.key_on:
             each = [nuc.banks(self.r, n) for n in (nuc.BANKS_ORDERED, nuc.BANKS_ACTUAL)]
             self.banks_ok = None not in each and all(max(x) - min(x) <= 0.1 for x in each)
@@ -341,6 +342,10 @@ class Driver:
         self.order("CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED", 50, self.near("CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED", 50))
         self.order("RESISTOR_BANK_01_SWITCH", "True", is_true(self.r.get("RESISTOR_BANK_01_SWITCH")))
         self.order("CORE_OPERATION_MODE", "NOMINAL", str(self.r.get("CORE_OPERATION_MODE")).upper() in ("1", "1.0", "NOMINAL"))
+        there = self.v("CONDENSER_PRESSURE")
+        if self.vacuum == "wait" and self.hot and there is not None and there <= 0.2:
+            self.log.write("vacuum_already_there", pressure=there)
+            self.vacuum = "good"
         if self.vacuum == "wait":
             self.order("STEAM_TURBINE_2_BYPASS_ORDERED", 100, self.near("STEAM_TURBINE_2_BYPASS_ACTUAL", 100, 1), every=30)
             self.order("STEAM_EJECTOR_STARTUP_MOTIVE_VALVE", 100, self.near("STEAM_EJECTOR_STARTUP_MOTIVE_VALVE_ORDERED", 100))
@@ -371,7 +376,11 @@ class Driver:
         pump, press, ptemp = self.v("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED"), self.v("PRESSURIZER_PRESSURE"), self.v("PRESSURIZER_TEMPERATURE")
         temp, core_press, rise = self.v("CORE_TEMP"), self.v("CORE_PRESSURE"), self.rise()
 
-        if step == "test":  # practice insertion by the guard, once, while the core is cold
+        n, limit = nuc.blocks(self.r), nuc.out_limit(self.r, float(self.rods_max_out))
+        if step == "test" and self.hot and temp is not None and temp > 80 and self.v("CORE_BAY_1_STATE") == 1:
+            self.log.write("hot_restart", temp=temp)
+            self.go_rods("fuel")
+        elif step == "test":  # practice insertion by the guard, once, while the core is cold
             if pump is None or pump < 45 or temp is None or temp > 80:
                 self.tell("waiting_for_core_pump", speed=pump, temp=temp)
                 self.rods_since = self.now
@@ -390,24 +399,38 @@ class Driver:
             elif waited > 60:
                 self.tell("STUCK_guard_test", actual=actual)
         elif step == "fuel":
-            if self.v("CORE_BAY_1_STATE") == 1:
+            # Every bay with a block outside the core (2) is loaded: with one block in a core of three the reactor does not start.
+            states = {i: self.v(f"CORE_BAY_{i}_STATE") for i in range(1, 10)}
+            sent = [i for i in states if f"CORE_BAY_{i}_FUEL_LOADING" in self.sent]
+            left = [i for i, s in states.items() if s == 2 or i in sent and s != 1]
+            if states[1] == 1 and not left:
+                self.log.write("fuel_in", bays=[i for i, s in states.items() if s == 1])
                 self.go_rods("96")
+                return
+            if least is None or least < 99.8:
+                self.set_rods(100)
                 return
             ready = (pump is not None and pump >= 49 and press is not None and 150 <= press <= 170
                      and ptemp is not None and 335 <= ptemp <= 365)
-            if ready or "CORE_BAY_1_FUEL_LOADING" in self.sent:
-                self.order("CORE_BAY_1_FUEL_LOADING", "LOAD", False, every=90)
+            if ready or sent:
+                for i in left:
+                    self.order(f"CORE_BAY_{i}_FUEL_LOADING", "LOAD", False, every=90)
             else:
                 self.tell("waiting_for_pressurizer", pump=pump, pressure=press, temperature=ptemp)
         elif step == "96":
+            if temp is None or temp > 290 or core_press is None or core_press > 200:
+                self.tell("waiting_for_core_to_cool", temp=temp, pressure=core_press)
+                self.set_rods(100)
+                self.rods_since = self.now
+                return
             actual = self.furthest(self.start_at)
             there = self.set_rods(self.start_at) and actual is not None and abs(actual - self.start_at) < 0.1
             if there and self.v("CORE_STATE") == 1:
-                self.base = max(self.start_at - 3, float(self.rods_max_out))  # 93 for a core that starts at 96
-                self.log.write("core_started", at=self.start_at, base=self.base)
+                self.base = round(max(self.start_at - 3 / n, limit), 2)  # 93 for a core of one block that starts at 96
+                self.log.write("core_started", at=self.start_at, base=self.base, blocks=n, furthest_out=limit)
                 self.go_rods(f"{self.base:g}")
-            elif there and waited > 15 and self.start_at > self.rods_max_out and rise is not None and rise < 1:
-                self.start_at -= 0.5  # not every core starts at 96
+            elif there and waited > 15 and self.start_at > limit and rise is not None and rise < 1:
+                self.start_at = round(max(limit, self.start_at - 0.5 / n), 2)  # not every core starts at 96
                 self.rods_since = self.now
                 self.log.write("rods_out_to_start_core", to=self.start_at)
             elif waited > 60:
@@ -417,33 +440,36 @@ class Driver:
 
     def withdraw(self, pos, waited, actual, temp, core_press, rise):
         """At the base position or further out: one step further after 20 calm seconds, and back when a limit is near."""
-        reason = ("temperature" if temp is not None and temp >= 270 else
-                  "pressure" if core_press is not None and core_press > 180 else
-                  "rise" if rise is not None and rise > 2 else None)
+        reason = ("too hot" if temp is not None and (temp >= 345 or temp >= 320 and (rise or 0) > 0.3) else
+                  "pressure" if core_press is not None and core_press > (200 if self.hot else 180) else
+                  "rise" if rise is not None and rise > 2 else
+                  "temperature" if temp is not None and temp >= 270 else None)
+        n, limit = nuc.blocks(self.r), nuc.out_limit(self.r, float(self.rods_max_out))
+        back = round(self.base + 2 / n, 2)
         if reason and pos < self.base:
             self.log.write("rods_back_to_93", reason=reason, temp=temp, pressure=core_press, rise=rise)
             self.retreated = True
             self.go_rods(f"{self.base:g}")
             self.set_rods(self.base)
             return
-        if reason in ("pressure", "rise") and pos == self.base and waited > 20:  # still too much
+        if reason in ("too hot", "pressure", "rise") and pos == self.base and waited > 20:  # still too much
             self.log.write("rods_in_to_95", reason=reason, temp=temp, pressure=core_press, rise=rise)
             self.retreated = True
-            self.go_rods(f"{self.base + 2:g}")
-            self.set_rods(self.base + 2)
+            self.go_rods(f"{back:g}")
+            self.set_rods(back)
             return
         if not self.set_rods(pos) or actual is None or abs(actual - pos) > 0.1:
             self.rods_since = self.now  # the wait starts when the rods get there
             return
         volume = self.v("COOLANT_SEC_2_LIQUID_VOLUME")
-        if pos == self.base + 2:
-            if waited > 60 and rise is not None and rise < 1 and core_press is not None and core_press < 170:
+        if pos == back:
+            if waited > 60 and temp is not None and temp < 305 and rise is not None and rise < 1 and core_press is not None and core_press < (195 if self.hot else 170):
                 self.go_rods(f"{self.base:g}")
             return
         calm = (not self.retreated and waited >= 20 and rise is not None and rise < 1.5 and temp is not None and temp < 240
-                and core_press is not None and core_press < 175 and volume is not None and volume > 33000 and self.fed)
-        if calm and pos > self.rods_max_out:
-            self.go_rods(f"{max(pos - 1, self.rods_max_out):g}")
+                and core_press is not None and core_press < (195 if self.hot else 175) and volume is not None and volume > 33000 and self.fed)
+        if calm and pos > limit:
+            self.go_rods(f"{round(max(pos - 1 / n, limit), 2):g}")
 
     def do_feedwater(self):
         """45 early, because the first water takes minutes to arrive; then inlet follows outlet, trimmed by level."""

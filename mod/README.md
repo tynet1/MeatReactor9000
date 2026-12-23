@@ -123,7 +123,9 @@ Nothing is sent to the game without `--live`. For a startup from a new game:
 1. Run `py -3.12 web_start.py --live` to start the webserver, then `py -3.12 drive.py`. It lists what differs from the earlier startup.
 2. Start `py -3.12 guard.py --live` in its own window and leave it running.
 3. Run `py -3.12 drive.py --live`.
-4. To let it close the generator breaker, create a file named `close-not-before` after the driver has started. It holds the earliest `TIME_STAMP` (plant time in minutes) at which it may close; `0` allows it at any time.
+4. It asks the city for permission on the tablet, reads the approved time and writes it to `close-not-before`. If the answer isn't clear it waits: write the earliest `TIME_STAMP` (plant time in minutes) into that file yourself.
+
+It refuses a plant it wasn't built for, unless you add `--any-plant`. It was built for one complete loop, loop 3.
 
 A file named `stop` makes the driver send nothing more; the guard carries on. Remove leftover `stop`, `guard-tripped`, `guard-test` and `close-not-before` files before the next startup.
 
@@ -140,13 +142,13 @@ In the game, on V 2.2.26.229:
 | Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
 | Walking between the control room and the resistor bank, and opening and closing its door | |
 | Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed, swapping the fuel, the fuel keypad | Fuses, panel boxes and filler caps: refused for now |
-| Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
+| Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power, panel power levers, Start Operations | Breakers 1 and 2. RPM is used by the startup, but wasn't checked separately |
 
 | Script | In the game | Offline only |
 |---|---|---|
-| `drive.py` | An earlier version did one startup, 21 min 4 s to the grid, with some steps by hand | The current order of steps |
-| `power.py` | Holding 40 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | Its limits, and the climb in this version |
-| `guard.py` | Ran alongside, never had to act | Its limits |
+| `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
+| `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
+| `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
 Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
 
