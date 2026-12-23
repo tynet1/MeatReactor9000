@@ -17,6 +17,8 @@ namespace ControlSwitch
         private const float StuckSeconds = 6f; // a door that opens by itself needs a few seconds
         private const float CornerMetres = 0.4f;
         private const float NearMetres = 3f;
+        private const float WallMetres = 0.2f; // extra room between the player and a wall at a corner
+        private const float CloserSeconds = 1.5f;
 
         private class Walk
         {
@@ -30,6 +32,7 @@ namespace ControlSwitch
             public float LastMoved;
             public int Retries;
             public float Health;
+            public float CloserSince; // the last steps towards a keypad, off the map
         }
 
         private static string StartWalk(Attempt a, MonoBehaviour to)
@@ -76,6 +79,7 @@ namespace ControlSwitch
             {
                 w.Corners = path.corners;
                 w.Partial = path.status != NavMeshPathStatus.PathComplete;
+                for (int i = 1; i < w.Corners.Length - 1; i++) w.Corners[i] = OffTheWall(w.Corners[i], w.Body.radius + WallMetres, filter);
             }
             for (int i = 1; i < w.Corners.Length; i++)
             {
@@ -83,6 +87,47 @@ namespace ControlSwitch
                 if (down > 1f && down > 1.2f * Flat(w.Corners[i] - w.Corners[i - 1]).magnitude) return "the route has a drop of " + Num(down) + " m";
             }
             return null;
+        }
+
+        // The map's corners lie where the robot's middle may go, which can be too tight for the player.
+        private static Vector3 OffTheWall(Vector3 corner, float room, NavMeshQueryFilter filter)
+        {
+            NavMeshHit edge, hit;
+            if (!NavMesh.FindClosestEdge(corner, out edge, filter) || edge.distance >= room) return corner;
+            Vector3 away = Flat(edge.normal).normalized;
+            foreach (float side in new[] { 1f, -1f })
+            {
+                Vector3 to = corner + away * side * (room - edge.distance);
+                if (!NavMesh.SamplePosition(to, out hit, 0.3f, filter) || Mathf.Abs(hit.position.y - corner.y) > 0.3f) continue;
+                if (Flat(hit.position - corner).magnitude > 0.1f) return hit.position;
+            }
+            return corner;
+        }
+
+        // What the player touches, to find out why a walk got stuck.
+        private static string Touching(Walk w)
+        {
+            Bounds b = w.Body.bounds;
+            var names = new StringBuilder();
+            foreach (Collider c in Physics.OverlapBox(b.center, b.extents + new Vector3(0.15f, -0.1f, 0.15f), Quaternion.identity, Physics.AllLayers, QueryTriggerInteraction.Ignore))
+                if (c != w.Body && !c.transform.IsChildOf(w.Body.transform)) names.Append(names.Length == 0 ? "" : ", ").Append(c.gameObject.name);
+            return names.Length == 0 ? "nothing" : names.ToString();
+        }
+
+        // The map ends some way before a desk. Goes straight on until the player touches it or stands over the keypad.
+        // Returns false when that is done.
+        private static bool StepCloser(Attempt a, Vector3 here, float now)
+        {
+            Walk w = a.Walk;
+            if (!a.Control.StartsWith("GO/KEYPAD/", StringComparison.Ordinal)) return false;
+            if (w.CloserSince == 0f) w.CloserSince = now;
+            Vector3 way = Flat(w.To.position - here);
+            if (now - w.CloserSince > CloserSeconds || way.magnitude < 0.5f) return false;
+            Vector3 ahead = w.Body.bounds.center + way.normalized * (w.Body.radius + 0.2f);
+            if (!Physics.Raycast(ahead, Vector3.down, w.Body.bounds.extents.y + 0.5f, Physics.AllLayers, QueryTriggerInteraction.Ignore)) return false; // no floor
+            float time = Mathf.Min(Time.deltaTime, 0.1f);
+            w.Body.Move(way.normalized * WalkSpeed * 0.4f * time + Vector3.down * 2f * time);
+            return true;
         }
 
         // A place on the map a little back and to one side. The same line again would only lead to the same obstacle.
@@ -110,8 +155,8 @@ namespace ControlSwitch
             bool arrived = w.Next >= w.Corners.Length;
             if (stop == null && !arrived && now - w.LastMoved > StuckSeconds)
             {
-                Log.LogInfo("Stuck at " + Place(a.Holder.transform) + ", on the way to corner " + w.Next);
-                if (w.Retries++ >= 2) stop = "something is in the way";
+                Log.LogInfo("Stuck at " + Place(a.Holder.transform) + ", on the way to corner " + w.Next + ", touching " + Touching(w));
+                if (w.Retries++ >= 2) stop = "something is in the way (touching " + Touching(w) + ")";
                 else stop = FindRoute(w, Sidestep(here, w.Corners[w.Next], w.Retries == 1 ? 1f : -1f));
                 w.Next = 0; // the sidestep itself
                 w.LastMoved = now;
@@ -127,6 +172,7 @@ namespace ControlSwitch
                 w.Body.Move(way.normalized * step + Vector3.down * 2f * Mathf.Min(Time.deltaTime, 0.1f));
                 return;
             }
+            if (stop == null && !w.Partial && StepCloser(a, here, now)) return;
             attempt = null;
             a.After = Place(a.Holder.transform);
             float left = w.To == null ? float.NaN : Vector3.Distance(here, w.To.position);

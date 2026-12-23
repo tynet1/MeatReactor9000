@@ -3,6 +3,7 @@
     py -3.12 guard.py --live      (without --live it only reports what it would do)
 
 Polls every 0.25 s, for time skips. Three bad readings in a row trip it. Failed reads are ignored: they neither count nor reset the count.
+A stopped secondary pump must read so for 10 seconds, because the pump needs time to start. New alarms are written to the log.
 Once tripped it stays tripped and keeps ordering 100 until that reads back, and again if anything lowers it.
 A file called guard-test makes it do one practice insertion without staying tripped.
 """
@@ -12,6 +13,7 @@ from nuc import num
 
 TRIP, TEST, ALIVE = "guard-tripped", "guard-test", "guard-alive"
 POLL = 0.25
+PUMP_POLLS = 40
 STATUS = "guard-status.json"  # its latest reading, so that others can see it reads properly
 
 
@@ -30,10 +32,19 @@ def problem(r):
             or under("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", 40) or under("COOLANT_SEC_2_LIQUID_VOLUME", 22000))
 
 
+def pump_stopped(r):
+    """The secondary pump, which feeds the steam generator, was told to run and doesn't, with a hot core."""
+    order, speed, temp, rods = (num(r.get(n)) for n in ("COOLANT_SEC_CIRCULATION_PUMP_2_ORDERED_SPEED", "COOLANT_SEC_CIRCULATION_PUMP_2_SPEED", "CORE_TEMP", "RODS_POS_ACTUAL"))
+    if None in (order, speed, temp, rods) or rods >= 99.9 or temp < 200 or order < 1 or speed >= 1:
+        return None
+    return f"the secondary pump is ordered to {order:g} but runs at {speed:g}"
+
+
 class Guard:
     def __init__(self, plant, log, folder):
         self.plant, self.log, self.folder = plant, log, folder
         self.bad, self.sent, self.polls = 0, False, 0
+        self.stopped, self.alarms = 0, None
 
     def poll(self):
         trip, test = self.folder / TRIP, self.folder / TEST
@@ -45,11 +56,19 @@ class Guard:
             return
         if num(r.get("GAME_SIM_SPEED")) in (0, None):
             return  # paused: nothing changes and nothing may be sent
-        why = problem(r)
+        alarms = str(r.get("ALARMS_ACTIVE") or "")
+        if alarms != self.alarms:
+            self.log.write("guard_alarms", alarms=alarms, before=self.alarms)
+            self.alarms = alarms
+        why, pump = problem(r), pump_stopped(r)
+        self.stopped = self.stopped + 1 if pump else 0
+        if self.stopped >= PUMP_POLLS:
+            why = why or pump
         self.polls += 1
         try:
             (self.folder / STATUS).write_text(json.dumps({"pid": os.getpid(), "t": time.time(), "polls": self.polls, "bad": self.bad, "why": why, **{k: r.get(k) for k in (
-                "TIME", "GAME_SIM_SPEED", "RODS_POS_ACTUAL", "CORE_TEMP", "CORE_PRESSURE", "CORE_INTEGRITY", "COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", "COOLANT_SEC_2_LIQUID_VOLUME")}}))
+                "TIME", "GAME_SIM_SPEED", "RODS_POS_ACTUAL", "CORE_TEMP", "CORE_PRESSURE", "CORE_INTEGRITY", "COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", "COOLANT_SEC_2_LIQUID_VOLUME",
+                "COOLANT_SEC_CIRCULATION_PUMP_2_SPEED", "ALARMS_ACTIVE")}}))
         except OSError:
             pass
         self.bad = self.bad + 1 if why else 0

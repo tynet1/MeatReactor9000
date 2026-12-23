@@ -217,6 +217,17 @@ with tempfile.TemporaryDirectory() as d:
         good = {**sim.s, "CORE_TEMP": 300.0, "RODS_POS_ACTUAL": 93.0, "RODS_POS_ORDERED": 93.0}
         check(f"  limit on {key}", guard.problem(good) is None and guard.problem({**good, key: bad}) is not None)
 
+# 6b. a stopped secondary pump trips it too, but not before the pump had time to start
+with tempfile.TemporaryDirectory() as d:
+    sim = Sim(Clock()); g = guard.Guard(sim, Quiet(), pathlib.Path(d)); trip = pathlib.Path(d) / guard.TRIP
+    pump = "COOLANT_SEC_CIRCULATION_PUMP_2_"
+    sim.s.update({"RODS_POS_ORDERED": 93.0, "RODS_POS_ACTUAL": 93.0, "COOLANT_CORE_CIRCULATION_PUMP_2_SPEED": 50.0, "CORE_TEMP": 300.0, pump + "ORDERED_SPEED": 8.0, pump + "SPEED": 0.0})
+    for _ in range(guard.PUMP_POLLS - 1): g.poll()
+    sim.s[pump + "SPEED"] = 8.0; g.poll(); sim.s[pump + "SPEED"] = 0.0
+    for _ in range(guard.PUMP_POLLS + 1): g.poll()
+    early = trip.exists(); g.poll()
+    check("guard trips on a stopped secondary pump, after 10 seconds", not early and trip.exists() and sim.want["rods"] == 100)
+
 # 7. the real webserver and mod code, against a fake server and folder
 class H(http.server.BaseHTTPRequestHandler):
     got = []
