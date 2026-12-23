@@ -13,7 +13,8 @@
 //   "KEYPAD/<id> <n>"      types a whole number on a keypad and presses its enter key
 //   "FUSEBOX/<id> on|off"  the switch on an electrical panel box
 //   "LIST things"          items, fuse and part slots, battery places, filler caps, doors and crane buttons
-//   "ITEM/, FUSESLOT/, PARTSLOT/, PLACE/, FILL/, DOOR/, CRANE/<id> press"  what a click on one of them does
+//   "ITEM/, FUSESLOT/, PARTSLOT/, PLACE/, DOOR/, HATCH/, CRANE/<id> press"  what a click on one of them does
+//                          (HATCH: the doors of panel boxes and the resistor bank; FILL is listed but refused)
 //   "GO/<any id> near"     walks to a control or thing, with the game's own way of moving the player
 //   "LIST player"          what the player holds and carries, and where they stand
 //   "PLAYER/tablet on|off", "PLAYER/drop press"
@@ -74,6 +75,7 @@ namespace ControlSwitch
             new Kind("PLACE", "DepositoObjetoAgarrable", "OnMouseDown", null, "things"),
             new Kind("FILL", "CargarFluido", "OnMouseDown", "<IsCargando>k__BackingField", "things"),
             new Kind("DOOR", "PuertasConAnimacion", "Alternar", "Estado", "things"),
+            new Kind("HATCH", "OnClicMouse", "OnMouseDown", null, "things"),
             new Kind("CRANE", "NOT_Lonely.NL_RemoteButton", "OnPressed", null, "things"),
         };
 
@@ -109,7 +111,7 @@ namespace ControlSwitch
             "AgarrarObjeto", "DepositoObjetoAgarrable", "TriggerPosFusible", "TriggerPosRepuestoEnResistor", "CargarFluido",
             "CajaPanelInterruptores", "PuertasConAnimacion", "CompuertaCombustible", "Elevador", "controlTrenElectrico", "controlCrane",
             "NOT_Lonely.NL_RemoteButton", "Resistor", "CAsistente", "CargadorAO", "Automatizaciones", "JugadorLocal",
-            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "ObjetoInteractuable", "RepuestoResistor", "Fusible", "Mochila", "CAmbiente", "Interface", "PlayerMove", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
+            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "OnClicMouse", "Bidon", "ObjetoInteractuable", "RepuestoResistor", "Fusible", "Mochila", "CAmbiente", "Interface", "PlayerMove", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
         };
 
         private class Found
@@ -182,9 +184,11 @@ namespace ControlSwitch
                 case "FUSEBOX": return "not usable yet: its state read off on every box while the plant was running, so \"on\" could cut the power";
                 case "KNOB":
                     return KnobSteps(a, c);
+                case "FILL": return "not usable yet: the filler cap has no click method of its own";
                 case "CRANE":
                     a.IsPress = true;
                     if (a.Wanted != "press") return "the state must be press";
+                    if (!true.Equals(Get(c, "isInteractable"))) return "the button cannot be pressed now";
                     return AddStep(a, c, "OnPressed") ?? AddStep(a, c, "OnHold") ?? AddStep(a, c, "OnRelease");
             }
             a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.List == "things";
@@ -418,6 +422,7 @@ namespace ControlSwitch
             var all = new List<Found>();
             foreach (MonoBehaviour c in Live(kind.TypeName))
             {
+                if (kind.Name == "HATCH" && !OpensDoor(c)) continue;
                 string name = kind.Name == "KEY" ? EnumName(Get(c, "Accion")) : kind.Name == "LEVER" ? EnumName(Get(c, "Sector")) : c.gameObject.name;
                 if (kind.Name == "SELECTOR" || kind.Name == "HANDLE") name += Linked(Get(c, "Valvula"));
                 var f = new Found { Control = c, Name = ControlNames.Token(name) };
@@ -427,6 +432,19 @@ namespace ControlSwitch
             }
             SetIds(all, kind.Name);
             return all;
+        }
+
+        // The same component also works breakers, valves and more, so only those that do nothing but move a box door count.
+        private static bool OpensDoor(MonoBehaviour c)
+        {
+            var e = Get(c, "OnClic") as UnityEngine.Events.UnityEventBase;
+            if (e == null || e.GetPersistentEventCount() == 0) return false;
+            for (int i = 0; i < e.GetPersistentEventCount(); i++)
+            {
+                string method = e.GetPersistentMethodName(i);
+                if (method != "AlternarPuerta" && method != "AlternarPuerta01" && method != "AlternarPuerta02") return false;
+            }
+            return true;
         }
 
         // ":<name>" of the valve that a control works, if any.
