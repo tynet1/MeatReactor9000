@@ -20,14 +20,20 @@ class Sim:
                       EMERGENCY_GENERATOR_1_MODE="MANUAL", PRESSURIZER_PRESSURE=1.0, PRESSURIZER_TEMPERATURE=15.0, STEAM_TURBINE_2_INSTALLED=True)
         self.want = {"rods": 100.0, "mscv": 100.0, "bypass": 0.0, "core": 0.0, "sec": 0.0}
         self.mods, self.water_at, self.fuel_at, self.hot = set(), None, None, 1.0
-        self.max_rpm = 0; self.no_power = False; self.offset = -9; self.early = []; self.screen = True; self.requested = False; self.closed_at = None
+        self.max_rpm = 0; self.no_power = False; self.offset = -9; self.early = []; self.screen = True; self.tablet = self.page = False; self.requested = False; self.closed_at = None
         self.s.update(EMERGENCY_GENERATOR_1_STATUS="GENERANDO", COOLANT_CORE_CIRCULATION_PUMP_2_STATUS=4, COOLANT_SEC_CIRCULATION_PUMP_2_STATUS=4)
 
     def press(self, control, state):
         """A mod request, as the game behaved in run 2."""
         s, m = self.s, self.mods
-        if control == "START_OPERATIONS":
-            if not self.screen: return {"outcome": "refused", "detail": "the tablet's communications screen is not open"}
+        if control == "PLAYER/tablet":
+            if self.tablet == (state == "on"): return {"outcome": "refused", "detail": "the tablet is already " + state}
+            self.tablet, self.page = state == "on", False; return {"outcome": "clicked"}
+        elif control == "TABLET/COMUNICACION":
+            if not self.tablet or not self.screen: return {"outcome": "refused", "detail": "no control has this id on the open tablet page"}
+            self.page = True; return {"outcome": "clicked"}
+        elif control == "START_OPERATIONS":
+            if not self.page: return {"outcome": "refused", "detail": "the tablet's communications screen is not open"}
             assert not self.requested, "sent twice"; self.requested = True
         elif control == "RPM_3":
             assert s["GENERATOR_2_BREAKER"]; self.offset += 1 if state == "raise" else -1
@@ -204,7 +210,7 @@ sim, dr, log, glog = run(50, approved=546 + 240)
 check("approved later: closes only then", sim.closed_at is not None and sim.closed_at >= 2400, sim.closed_at)
 def screen(i, s): s.screen = i > 200
 sim, dr, log, glog = run(45, screen)
-check("tablet closed at first: asks for a hand, retries, and the rest carries on", "START_OPERATIONS_NEEDS_A_HAND" in log.kinds() and sim.requested and "ON_GRID" in log.kinds())
+check("communications page missing at first: retries, and the rest carries on", "START_OPERATIONS_FAILED" in log.kinds() and sim.requested and not sim.tablet and "ON_GRID" in log.kinds())
 sim, dr, log, glog = run(45, offset=6)
 check("speed too high: lowers it to 3061", "ON_GRID" in log.kinds() and dr.trims == 5, dr.trims)
 

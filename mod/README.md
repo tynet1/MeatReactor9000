@@ -55,6 +55,7 @@ Get ids from a list. Don't make them up:
 | `LIST controls` | Switches, levers, buttons, selectors, dials, keypads |
 | `LIST things` | Items, part slots, doors, crane buttons |
 | `LIST tablet`, `LIST backpack`, `LIST dialog` | What is on the open tablet page, backpack or confirmation window |
+| `LIST text` | What the open tablet page says |
 | `LIST player` | Where the player is, and what they hold and carry |
 
 | Request | Does |
@@ -94,6 +95,18 @@ The bank must read disconnected (`_isConectado` false) before every press on a s
 5. `PARTSLOT/<slot> press`
 6. Walk away, close the door by hand (the mod can't yet), then `KEY/RESISTOR_01 on`
 
+### Swapping the fuel
+
+Done once, in a session that wasn't saved. Bay 1 was already selected on the fuel panel.
+
+1. External power on: `KEY/SUMINISTRO_EXTERNO_EN_DISTRIBUCION on`. Without it, stopping the turbine cuts the plant's own power.
+2. Rods to 100, then open the turbine bypass bit by bit. The core cooled from 309 to 60 °C in about 10 minutes.
+3. `SELECTOR/SEL_NUC_REF_EXTERNO 1` drains the pool, `2` stops. It was drained from 150,000 to 70,500 L.
+4. `SELECTOR/SEL_REACTOR_MODO 1` (shutdown), `BUTTON/AISLAR_COM_SELECCIONADO press` (piston up), `BUTTON/COM_ABRIR_ESCOTILLA press` (hatch open)
+5. Tablet, `TABLET/TAREAS_OPERATIVAS press`: `Discard_fuel`, bay, waste bay, `Confirm`. Then `Insert_fuel`, bay, block, `Confirm`. Wait for the crane each time.
+6. `BUTTON/COM_CERRAR_ESCOTILLA press`, then `SELECTOR/SEL_REACTOR_MODO 2` (nominal). The piston doesn't move in shutdown mode.
+7. `BUTTON/REINTRODUCIR_COM_SELECCIONADO press` (piston down), then `SELECTOR/SEL_NUC_REF_EXTERNO 3` to refill and `2` to stop
+
 ### Moving the crane
 
 `PLAYER/tablet on`, `TABLET/TAREAS_OPERATIVAS press`, `TABLET/Operate_crane_remotely press`, `TABLET/Turn_on press`, then for example `TABLET/Up press`. One press runs a whole movement, not a small step.
@@ -121,11 +134,11 @@ In the game, on V 2.2.26.229:
 
 | Works | Not working or not proven yet |
 |---|---|
-| Starting the webserver from the tablet, with its confirmation window | The fuel keypad and loading fuel |
+| Starting the webserver from the tablet, with its confirmation window | The fuel keypad, which picks the bay |
 | Key switches, push buttons, selectors, doors, the elevator, a dial | The buttons on the crane's hanging remote: use the tablet |
 | Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
 | Walking between the control room and the resistor bank, and opening and closing its door | |
-| Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed | Fuses, panel boxes and filler caps: refused for now |
+| Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed, swapping the fuel | Fuses, panel boxes and filler caps: refused for now |
 | Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
 
 | Script | In the game | Offline only |

@@ -37,6 +37,7 @@ PANELS = ["PANEL_" + n for n in "REFRIGERANTE PRESURIZADOR NUCLEO CONDENSADOR EV
 EXTERNAL, GREEN = "SUMINISTRO_EXTERNO_EN_DISTRIBUCION", "0/1/0"
 CORE_PUMP, SEC_PUMP = "REF_INICIAR_CIRCULACION_03", "CON_INICIAR_CIRCULACION_03"
 CLOSE_FILE = "close-not-before"
+ASK_CITY = [("PLAYER/tablet", "on"), ("TABLET/COMUNICACION", "press"), ("START_OPERATIONS", "request"), ("PLAYER/tablet", "off")]
 
 
 class Governor:
@@ -82,7 +83,7 @@ class Driver:
         self.powered, self.supply, self.supply_since, self.no_power = False, "off", 0.0, False
         self.switches = [(p, "on") for p in PANELS] + [(EXTERNAL, "on"), ("PRESURIZADOR_TERMOSTATO", "on"), ("PRE_CALENTADORES", "on"),
                                                        (CORE_PUMP, "on"), (SEC_PUMP, "on")]
-        self.requested, self.request_call, self.next_request = False, None, 0.0
+        self.requested, self.request_call, self.next_request, self.request_step = False, None, 0.0, 0
         self.core_pump_on, self.cycled = None, False
         self.trim_call, self.trims, self.next_trim = None, 0, 0.0
         self.switch_tries, self.call = 0, None
@@ -170,17 +171,24 @@ class Driver:
         return bool(self.call or self.request_call or self.trim_call or self.close_call)
 
     def do_request(self):
-        """Presses Start operations. Needs the tablet's communications screen; never holds up anything else."""
+        """Opens the tablet, presses Start operations and closes the tablet; never holds up anything else."""
         if self.request_call and self.request_call.result is not None:
             result, self.request_call = self.request_call.result, None
-            self.requested = result.get("outcome") == "success" or "already sent" in str(result.get("detail"))
-            if self.requested:
-                self.log.write("start_operations_sent", detail=result.get("detail"))
-            else:
-                self.tell("START_OPERATIONS_NEEDS_A_HAND", detail=result.get("detail"))
-                self.next_request = self.now + 30
-        elif not self.requested and not self.busy() and self.now >= self.next_request:
-            self.request_call = self.mod_call(self.plant, "START_OPERATIONS", "request")
+            detail, control = str(result.get("detail")), ASK_CITY[self.request_step][0]
+            self.request_step += 1
+            self.next_request = self.now + 2  # the page needs a moment to appear
+            if control == "START_OPERATIONS":
+                self.requested = result.get("outcome") == "success" or "already sent" in detail
+                if self.requested:
+                    self.log.write("start_operations_sent", detail=detail)
+                else:
+                    self.tell("START_OPERATIONS_FAILED", detail=detail)
+            elif result.get("outcome") not in ("success", "clicked") and "already" not in detail:
+                self.tell("TABLET_STEP_FAILED", control=control, detail=detail)
+            if self.request_step == len(ASK_CITY) and not self.requested:
+                self.request_step, self.next_request = 0, self.now + 30
+        elif self.request_step < len(ASK_CITY) and not self.busy() and self.now >= self.next_request:
+            self.request_call = self.mod_call(self.plant, *ASK_CITY[self.request_step])
 
     def do_switches(self):
         """The mod switches, one at a time: panel levers, external power, and the rest once that has arrived."""

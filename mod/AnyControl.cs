@@ -12,6 +12,7 @@
 //   "KNOB/<id> <n>|up|down" a dial, turned to n or by 1
 //   "KEYPAD/<id> <n>"      types a whole number on a keypad and presses its enter key
 //   "FUSEBOX/<id> on|off"  the switch on an electrical panel box
+//   "LIST text"            what the open tablet page says
 //   "LIST backpack"        the buttons of the backpack screen while it is open, pressed with "BACKPACK/<id> press"
 //   "LIST type:<class>"    names and signatures of a class, to find out how something works
 //   "LIST things"          items, fuse and part slots, battery places, filler caps, doors and crane buttons
@@ -42,6 +43,8 @@ namespace ControlSwitch
     {
         private const float PressWatchSeconds = 1.5f;
         private const float StepSeconds = 0.3f; // between the steps of one request
+        private const float KeypadMetres = 3f;
+        private const float StepWaitSeconds = 8f;
         private const float KeySeconds = 1.5f; // between keys: the player's hand has to reach each one
         private const string UiToggle = "UnityEngine.UI.Toggle";
         private const string Dialog = "MensajeDeConfirmacion";
@@ -90,6 +93,7 @@ namespace ControlSwitch
             public MethodInfo Method;
             public object[] Args;
             public float Pause = StepSeconds; // before the next step
+            public Func<bool> Wait; // not before this is false, for at most StepWaitSeconds
         }
 
         // Refused by the general ids. The value says why.
@@ -415,8 +419,15 @@ namespace ControlSwitch
                 if (keys.ContainsKey(key.gameObject.name)) return "the keypad has two keys named " + key.gameObject.name;
                 keys[key.gameObject.name] = key;
             }
-            string start = AddStep(a, c, "IniciarInteraccion", true); // what a click on the pad does
+            MonoBehaviour player = Player();
+            if (player == null) return "cannot find the player";
+            float away = Vector3.Distance(player.transform.position, c.transform.position);
+            if (away > KeypadMetres) return "the player is " + Num(away) + " m away: GO/" + a.Control + " near first";
+            // Some pads only answer from the game's own spot in front of them, where a click makes the player stand.
+            string start = AddStep(a, c, "UbicarJugador");
+            if (start == null) start = AddStep(a, c, "IniciarInteraccion", true); // what a click on the pad does
             if (start != null) return start;
+            a.Steps.ToArray()[1].Wait = () => true.Equals(Get(c, "_posicionando"));
             var names = new List<string>(); // not NumCancel first: it ends the entry
             foreach (char d in a.Wanted) names.Add("Num0" + d);
             names.Add("NumEnter");
@@ -707,10 +718,33 @@ namespace ControlSwitch
         }
 
         // Null if there is no such list.
+        // What the open tablet page says, from top to bottom, for messages and figures that no button carries.
+        private static string TextJson()
+        {
+            var lines = new List<KeyValuePair<Vector3, string>>();
+            foreach (string type in new[] { "TMPro.TextMeshProUGUI", "UnityEngine.UI.Text" })
+                foreach (MonoBehaviour c in Live(type))
+                {
+                    if (!c.isActiveAndEnabled) continue;
+                    Transform tablet = null;
+                    for (Transform t = c.transform; t != null; t = t.parent)
+                        foreach (MonoBehaviour owner in t.GetComponents<MonoBehaviour>())
+                            if (owner != null && owner.GetType().Name.StartsWith("Tablet", StringComparison.Ordinal)) tablet = t;
+                    string text = tablet == null ? null : (Get(c, type.StartsWith("TMPro", StringComparison.Ordinal) ? "m_text" : "m_Text") as string);
+                    if (text == null || (text = ControlNames.NoTags(text).Trim()).Length == 0) continue;
+                    lines.Add(new KeyValuePair<Vector3, string>(tablet.InverseTransformPoint(c.transform.position), text));
+                }
+            lines.Sort((x, y) => Mathf.Round(x.Key.y * 1000f) != Mathf.Round(y.Key.y * 1000f) ? y.Key.y.CompareTo(x.Key.y) : x.Key.x.CompareTo(y.Key.x));
+            var sb = new StringBuilder("{\"list\":\"text\",\"outcome\":\"success\",\"count\":" + lines.Count + ",\"lines\":[");
+            for (int i = 0; i < lines.Count && i < 400; i++) sb.Append(i == 0 ? "\n" : ",\n").Append(Json(lines[i].Value.Length > 1000 ? lines[i].Value.Substring(0, 1000) : lines[i].Value));
+            return sb.Append("\n]}\n").ToString();
+        }
+
         private static string ListJson(string what)
         {
             if (what == "dialog") return DialogJson();
             if (what == "player") return PlayerJson();
+            if (what == "text") return TextJson();
             if (what != "tablet" && what != "controls" && what != "things" && what != "backpack") return null;
             var all = new List<Found>();
             foreach (Kind kind in Kinds)

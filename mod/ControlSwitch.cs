@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.17.1";
+        internal const string Version = "0.18.0";
         private ControlServer server;
 
         private void Awake()
@@ -553,6 +553,7 @@ namespace ControlSwitch
             if (a.Steps.Count > 0)
             {
                 if (now < a.NextStep) return;
+                if (a.Steps.Peek().Wait != null && now - a.NextStep < StepWaitSeconds && a.Steps.Peek().Wait()) return;
                 if (a.Steps.Peek().On == null || !a.Steps.Peek().On.isActiveAndEnabled)
                 {
                     attempt = null;
