@@ -2,8 +2,10 @@
 //
 // The route comes from the navigation map that the game's repair bot uses. The player is moved with the same Unity character
 // controller as when a person plays, at walking speed, so walls and closed doors still stop them and a walk takes as long as
-// it should. It can't use the elevator, the train or doors by itself: those have their own buttons.
+// it should. A shut door that stops the player is pressed once, as a
+// person would. It can't use the elevator or the train by itself: those have their own buttons.
 using System;
+using System.Reflection;
 using System.Text;
 using UnityEngine;
 using UnityEngine.AI;
@@ -31,6 +33,7 @@ namespace ControlSwitch
             public Vector3 LastPlace;
             public float LastMoved;
             public int Retries;
+            public readonly System.Collections.Generic.HashSet<MonoBehaviour> Pressed = new System.Collections.Generic.HashSet<MonoBehaviour>(); // doors
             public float Health;
             public float CloserSince; // the last steps towards a keypad, off the map
         }
@@ -104,6 +107,26 @@ namespace ControlSwitch
             return corner;
         }
 
+        // Presses a door that the player stands against, once per walk. Returns its name, or null if there is none.
+        private static string OpenDoor(Attempt a)
+        {
+            Walk w = a.Walk;
+            Bounds b = w.Body.bounds;
+            foreach (Collider c in Physics.OverlapBox(b.center, b.extents + new Vector3(0.4f, -0.1f, 0.4f), Quaternion.identity, Physics.AllLayers, QueryTriggerInteraction.Collide))
+                for (Transform t = c.transform; t != null; t = t.parent)
+                    foreach (MonoBehaviour door in t.GetComponents<MonoBehaviour>())
+                    {
+                        if (door == null || door.GetType().Name != "PuertasConAnimacion" || !door.isActiveAndEnabled || w.Pressed.Contains(door)) continue;
+                        w.Pressed.Add(door);
+                        MethodInfo press = door.GetType().GetMethod("Alternar", Declared, null, Type.EmptyTypes, null);
+                        if (press == null) continue;
+                        try { press.Invoke(door, null); }
+                        catch (TargetInvocationException e) { Log.LogError("The game's method threw: " + e.InnerException); continue; }
+                        return door.gameObject.name;
+                    }
+            return null;
+        }
+
         // What the player touches, to find out why a walk got stuck.
         private static string Touching(Walk w)
         {
@@ -156,6 +179,13 @@ namespace ControlSwitch
             if (stop == null && !arrived && now - w.LastMoved > StuckSeconds)
             {
                 Log.LogInfo("Stuck at " + Place(a.Holder.transform) + ", on the way to corner " + w.Next + ", touching " + Touching(w));
+                string door = OpenDoor(a);
+                if (door != null)
+                {
+                    Log.LogInfo("Pressed the door " + door);
+                    w.LastMoved = now;
+                    return;
+                }
                 if (w.Retries++ >= 2) stop = "something is in the way (touching " + Touching(w) + ")";
                 else stop = FindRoute(w, Sidestep(here, w.Corners[w.Next], w.Retries == 1 ? 1f : -1f));
                 w.Next = 0; // the sidestep itself
