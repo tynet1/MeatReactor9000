@@ -112,6 +112,7 @@ namespace ControlSwitch
         private static List<Found> TabletButtons()
         {
             var all = new List<Found>();
+            string pageRefusal = OpenPageRefusal();
             foreach (MonoBehaviour c in Live(UiButton))
             {
                 if (!c.isActiveAndEnabled) continue;
@@ -129,11 +130,21 @@ namespace ControlSwitch
                 if (!onTablet) continue;
                 var f = new Found { Control = c, Label = Label(c.transform) };
                 f.Name = ControlNames.Token(name ?? (f.Label.Length > 0 ? f.Label : c.gameObject.name));
-                f.Refusal = RefusalFor(f);
+                f.Refusal = RefusalFor(f) ?? pageRefusal;
                 all.Add(f);
             }
             SetIds(all, "TABLET");
             return all;
+        }
+
+        // The buttons of an open page are not below their app's component, so the open page itself is checked too.
+        private static string OpenPageRefusal()
+        {
+            string page = null;
+            foreach (MonoBehaviour c in Live("Tablet")) page = Convert.ToString(Get(c, "<SeccionActiva>k__BackingField"));
+            if (string.IsNullOrEmpty(page)) return "cannot tell which tablet page is open";
+            string why;
+            return Refused.TryGetValue(page, out why) ? why : null;
         }
 
         // "Class.field" if a field of the owner is this very button.
