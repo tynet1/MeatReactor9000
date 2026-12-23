@@ -42,7 +42,7 @@ namespace ControlSwitch
             string problem = CannotMove(w);
             if (problem != null) return problem;
 
-            problem = FindRoute(w, player);
+            problem = FindRoute(w, player.transform.position);
             if (problem != null) return problem;
             w.Health = Health(player);
             if (float.IsNaN(w.Health)) return "cannot read the player's health";
@@ -60,16 +60,16 @@ namespace ControlSwitch
             Log.LogInfo(route.ToString());
         }
 
-        private static string FindRoute(Walk w, MonoBehaviour player)
+        private static string FindRoute(Walk w, Vector3 start)
         {
             NavMeshQueryFilter filter = Filter();
             NavMeshHit from, goal;
-            if (!NavMesh.SamplePosition(player.transform.position, out from, 3f, filter)) return "the player is not standing on the navigation map";
+            if (!NavMesh.SamplePosition(start, out from, 3f, filter)) return "the player is not standing on the navigation map";
             if (!NavMesh.SamplePosition(w.To.position, out goal, 5f, filter)) return "there is no floor on the navigation map near this one";
             var path = new NavMeshPath();
             if (!NavMesh.CalculatePath(from.position, goal.position, filter, path) || path.corners.Length < 2)
             {
-                if (Vector3.Distance(player.transform.position, w.To.position) > NearMetres) return "found no route";
+                if (Vector3.Distance(start, w.To.position) > NearMetres) return "found no route";
                 w.Corners = new[] { from.position }; // already there
             }
             else
@@ -83,6 +83,15 @@ namespace ControlSwitch
                 if (down > 1f && down > 1.2f * Flat(w.Corners[i] - w.Corners[i - 1]).magnitude) return "the route has a drop of " + Num(down) + " m";
             }
             return null;
+        }
+
+        // A place on the map a little back and to one side. The same line again would only lead to the same obstacle.
+        private static Vector3 Sidestep(Vector3 here, Vector3 to, float side)
+        {
+            Vector3 way = Flat(to - here).normalized;
+            NavMeshHit hit;
+            bool found = NavMesh.SamplePosition(here - way * 0.7f + new Vector3(way.z, 0f, -way.x) * side * 1.2f, out hit, 1f, Filter());
+            return found && Mathf.Abs(hit.position.y - here.y) < 0.8f ? hit.position : here;
         }
 
         // Called every frame until the walk ends.
@@ -103,8 +112,8 @@ namespace ControlSwitch
             {
                 Log.LogInfo("Stuck at " + Place(a.Holder.transform) + ", on the way to corner " + w.Next);
                 if (w.Retries++ >= 2) stop = "something is in the way";
-                else stop = FindRoute(w, a.Holder);
-                w.Next = 0; // first back onto the map, which leads away from what is in the way
+                else stop = FindRoute(w, Sidestep(here, w.Corners[w.Next], w.Retries == 1 ? 1f : -1f));
+                w.Next = 0; // the sidestep itself
                 w.LastMoved = now;
                 if (stop == null) { LogRoute(a); return; }
                 arrived = false;
