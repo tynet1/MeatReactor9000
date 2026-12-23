@@ -18,6 +18,7 @@
 //   "GO/<any id> near"     walks to a control or thing: see Walking.cs
 //   "LIST player"          what the player holds and carries, and where they stand
 //   "PLAYER/tablet on|off", "PLAYER/drop press"
+//   "PLAYER/stop press"    ends a walk that is under way (over HTTP only)
 //   "PLAYER/speed NORMAL|FAST|FASTEST|FASTTIME|CONGELADO"   the game speed; CONGELADO freezes time and may cost points
 //   "LIST dialog"          the confirmation window that is open now
 //   "DIALOG/text <value>", "DIALOG/accept press", "DIALOG/cancel press", "DIALOG/plus press", "DIALOG/minus press"
@@ -194,7 +195,13 @@ namespace ControlSwitch
                     a.IsPress = true;
                     if (a.Wanted != "press") return "the state must be press";
                     if (!true.Equals(Get(c, "isInteractable"))) return "the button cannot be pressed now";
-                    return AddStep(a, c, "OnPressed") ?? AddStep(a, c, "OnHold") ?? AddStep(a, c, "OnRelease");
+                    string trouble = AddStep(a, c, "OnPressed");
+                    for (int i = 0; i < 30 && trouble == null; i++) // held for about half a second
+                    {
+                        trouble = AddStep(a, c, "OnHold");
+                        foreach (Step held in a.Steps) held.Pause = 0f;
+                    }
+                    return trouble ?? AddStep(a, c, "OnRelease");
             }
             a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.List == "things";
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
@@ -255,7 +262,20 @@ namespace ControlSwitch
                 if (a.Wanted != "on" && a.Wanted != "off") return "the state must be on or off";
                 // Closing it sets the player free to move, which must not happen while something else holds them.
                 if (tablets[0].isActiveAndEnabled == (a.Wanted == "on")) return "the tablet is already " + a.Wanted;
-                if (a.Wanted == "off") return AddStep(a, tablets[0], "Desactivar");
+                if (a.Wanted == "off")
+                {
+                    // The back button of the home page: closing it any other way leaves the player locked.
+                    Kind buttons;
+                    Found back;
+                    string problem = Find("TABLET/TabletHomeCanvas.Volver", out buttons, out back);
+                    if (problem != null) return "the tablet's back button: " + problem;
+                    if (Convert.ToString(Get(tablets[0], "<SeccionActiva>k__BackingField")) != "HOME")
+                    {
+                        problem = AddStep(a, back.Control, "Press");
+                        if (problem != null) return problem;
+                    }
+                    return AddStep(a, back.Control, "Press");
+                }
                 object home = EnumValue(tablets[0], "Activar", 0, "HOME");
                 return home == null ? "cannot find the tablet's home page" : AddStep(a, tablets[0], "Activar", home, player, false);
             }
@@ -347,6 +367,8 @@ namespace ControlSwitch
                 if (keys.ContainsKey(key.gameObject.name)) return "the keypad has two keys named " + key.gameObject.name;
                 keys[key.gameObject.name] = key;
             }
+            string start = AddStep(a, c, "IniciarInteraccion", true); // what a click on the pad does
+            if (start != null) return start;
             var names = new List<string> { "NumCancel" }; // starts from an empty entry
             foreach (char d in a.Wanted) names.Add("Num0" + d);
             names.Add("NumEnter");
@@ -354,11 +376,11 @@ namespace ControlSwitch
             {
                 MonoBehaviour key;
                 if (!keys.TryGetValue(name, out key) || !key.isActiveAndEnabled) return "the keypad has no key " + name;
-                string problem = AddStep(a, key, "OnMouseDown");
+                string problem = AddStep(a, c, "PulsarTecla", name);
                 if (problem != null) return problem;
             }
             foreach (Step step in a.Steps) step.Pause = KeySeconds;
-            return null;
+            return AddStep(a, c, "IniciarInteraccion", false);
         }
 
         private static string AddStep(Attempt a, MonoBehaviour on, string method, params object[] args)

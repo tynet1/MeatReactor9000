@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.10.1";
+        internal const string Version = "0.11.0";
         private ControlServer server;
 
         private void Awake()
@@ -539,7 +539,17 @@ namespace ControlSwitch
                 return;
             }
 
-            if (a.Walk != null) { KeepWalking(a, now); return; }
+            if (a.Walk != null)
+            {
+                PendingRequest stop = Server == null ? null : Server.TakeIfNext("PLAYER/stop press");
+                if (stop != null)
+                {
+                    a.Walk.Stopped = true;
+                    stop.Answer("{\"request\":\"PLAYER/stop press\",\"outcome\":\"success\"}\n");
+                }
+                KeepWalking(a, now);
+                return;
+            }
             if (a.Steps.Count > 0)
             {
                 if (now < a.NextStep) return;

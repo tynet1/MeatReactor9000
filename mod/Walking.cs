@@ -4,7 +4,7 @@
 // controller as when a person plays, at walking speed, so walls and closed doors still stop them and a walk takes as long as
 // it should. It can't use the elevator, the train or doors by itself: those have their own buttons.
 using System;
-using System.Reflection;
+using System.Text;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -23,7 +23,7 @@ namespace ControlSwitch
             public Transform To;
             public Vector3[] Corners;
             public int Next = 1; // the first corner is where the player stands
-            public bool Partial;
+            public bool Partial, Stopped;
             public CharacterController Body;
             public MonoBehaviour Mover;
             public Vector3 LastPlace;
@@ -65,6 +65,9 @@ namespace ControlSwitch
             if (float.IsNaN(w.Health)) return "cannot read the player's health";
             a.Holder = a.Button = player;
             a.Walk = w;
+            var route = new StringBuilder("Route to " + a.Control + (w.Partial ? ", only part of the way:" : ":"));
+            foreach (Vector3 corner in w.Corners) route.Append(' ').Append(Num(corner.x)).Append('/').Append(Num(corner.y)).Append('/').Append(Num(corner.z));
+            Log.LogInfo(route.ToString());
             return null;
         }
 
@@ -72,7 +75,7 @@ namespace ControlSwitch
         private void KeepWalking(Attempt a, float now)
         {
             Walk w = a.Walk;
-            string stop = w.To == null ? "the target went away" : CannotMove(w);
+            string stop = w.Stopped ? "stopped by a request" : w.To == null ? "the target went away" : CannotMove(w);
             if (stop == null && !(Health(a.Holder) >= w.Health - 1f)) stop = "the player is getting hurt";
             Vector3 here = a.Holder.transform.position;
             if (w.LastMoved == 0f || Vector3.Distance(here, w.LastPlace) > 0.3f || Time.timeScale == 0f)

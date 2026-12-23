@@ -96,6 +96,17 @@ namespace ControlSwitch
             }
         }
 
+        // Takes the first waiting request only if it is this one, so that a long request can be stopped.
+        public PendingRequest TakeIfNext(string text)
+        {
+            lock (queue)
+            {
+                if (queue.Count == 0 || queue.Peek().Text != text) return null;
+                PendingRequest p = queue.Dequeue();
+                return p.Take() ? p : null;
+            }
+        }
+
         private void Listen()
         {
             while (listener.IsListening)
