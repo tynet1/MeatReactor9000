@@ -211,7 +211,20 @@ namespace ControlSwitch
             a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.Name == "BACKPACK" || kind.List == "things";
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
             if (!a.IsPress && (a.State == null || a.State.FieldType != typeof(bool))) return "cannot read the state";
+            if (kind.Name == "HATCH" && Get(c, "_lastClic") is int && (int)Get(c, "_lastClic") != 0) return SecondClick(a, c);
             return AddStep(a, c, kind.Method);
+        }
+
+        // These doors ignore a second OnMouseDown that comes without a real mouse click, so a door could be opened but not
+        // closed. This fires the same event that a click fires, after the same distance check.
+        private static string SecondClick(Attempt a, MonoBehaviour c)
+        {
+            MonoBehaviour player = Player();
+            object reach = Get(c, "Distancia"), clicked = Get(c, "OnClic");
+            if (player == null || !(reach is float) || clicked == null) return "cannot tell whether the player can reach it";
+            float away = Vector3.Distance(player.transform.position, c.transform.position);
+            if (away > (float)reach) return "the player is " + Num(away) + " m away, and it can be reached from " + Num((float)reach) + " m";
+            return AddPartStep(a, c, clicked, "Invoke");
         }
 
         // Touching a part of a live resistor bank kills the player, and fuses are likely to be the same.
