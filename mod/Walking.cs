@@ -28,6 +28,7 @@ namespace ControlSwitch
             public MonoBehaviour Mover;
             public Vector3 LastPlace;
             public float LastMoved;
+            public int Retries;
             public float Health;
         }
 
@@ -41,6 +42,26 @@ namespace ControlSwitch
             string problem = CannotMove(w);
             if (problem != null) return problem;
 
+            problem = FindRoute(w, player);
+            if (problem != null) return problem;
+            w.Health = Health(player);
+            if (float.IsNaN(w.Health)) return "cannot read the player's health";
+            a.Holder = a.Button = player;
+            a.Walk = w;
+            LogRoute(a);
+            return null;
+        }
+
+        private static void LogRoute(Attempt a)
+        {
+            Walk w = a.Walk;
+            var route = new StringBuilder("Route to " + a.Control + (w.Partial ? ", only part of the way:" : ":"));
+            foreach (Vector3 corner in w.Corners) route.Append(' ').Append(Num(corner.x)).Append('/').Append(Num(corner.y)).Append('/').Append(Num(corner.z));
+            Log.LogInfo(route.ToString());
+        }
+
+        private static string FindRoute(Walk w, MonoBehaviour player)
+        {
             NavMeshQueryFilter filter = Filter();
             NavMeshHit from, goal;
             if (!NavMesh.SamplePosition(player.transform.position, out from, 3f, filter)) return "the player is not standing on the navigation map";
@@ -61,13 +82,6 @@ namespace ControlSwitch
                 float down = w.Corners[i - 1].y - w.Corners[i].y;
                 if (down > 1f && down > 1.2f * Flat(w.Corners[i] - w.Corners[i - 1]).magnitude) return "the route has a drop of " + Num(down) + " m";
             }
-            w.Health = Health(player);
-            if (float.IsNaN(w.Health)) return "cannot read the player's health";
-            a.Holder = a.Button = player;
-            a.Walk = w;
-            var route = new StringBuilder("Route to " + a.Control + (w.Partial ? ", only part of the way:" : ":"));
-            foreach (Vector3 corner in w.Corners) route.Append(' ').Append(Num(corner.x)).Append('/').Append(Num(corner.y)).Append('/').Append(Num(corner.z));
-            Log.LogInfo(route.ToString());
             return null;
         }
 
@@ -85,7 +99,16 @@ namespace ControlSwitch
             }
             while (w.Next < w.Corners.Length && Flat(w.Corners[w.Next] - here).magnitude < CornerMetres) w.Next++;
             bool arrived = w.Next >= w.Corners.Length;
-            if (stop == null && !arrived && now - w.LastMoved > StuckSeconds) stop = "something is in the way";
+            if (stop == null && !arrived && now - w.LastMoved > StuckSeconds)
+            {
+                Log.LogInfo("Stuck at " + Place(a.Holder.transform) + ", on the way to corner " + w.Next);
+                if (w.Retries++ >= 2) stop = "something is in the way";
+                else stop = FindRoute(w, a.Holder);
+                w.Next = 0; // first back onto the map, which leads away from what is in the way
+                w.LastMoved = now;
+                if (stop == null) { LogRoute(a); return; }
+                arrived = false;
+            }
             if (stop == null && !arrived && now - a.Start > WalkLimitSeconds) stop = "it takes too long";
             if (stop == null && !arrived)
             {

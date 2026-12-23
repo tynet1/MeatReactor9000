@@ -12,6 +12,8 @@
 //   "KNOB/<id> <n>|up|down" a dial, turned to n or by 1
 //   "KEYPAD/<id> <n>"      types a whole number on a keypad and presses its enter key
 //   "FUSEBOX/<id> on|off"  the switch on an electrical panel box
+//   "LIST backpack"        the buttons of the backpack screen while it is open, pressed with "BACKPACK/<id> press"
+//   "LIST type:<class>"    names and signatures of a class, to find out how something works
 //   "LIST things"          items, fuse and part slots, battery places, filler caps, doors and crane buttons
 //   "ITEM/, FUSESLOT/, PARTSLOT/, PLACE/, DOOR/, HATCH/, CRANE/<id> press"  what a click on one of them does
 //                          (HATCH: the doors of panel boxes and the resistor bank; FILL is listed but refused)
@@ -69,6 +71,7 @@ namespace ControlSwitch
             new Kind("FUSEBOX", "CajaPanelInterruptores", "AlternarInterruptor", "_isInterruptorOn"),
             new Kind("TABLET", UiButton, "Press", null, "tablet"),
             new Kind("TOGGLE", UiToggle, "InternalToggle", "m_IsOn", "tablet"),
+            new Kind("BACKPACK", UiButton, "Press", null, "backpack"),
             new Kind("ITEM", "AgarrarObjeto", "OnMouseDown", "Ubicacion", "things"),
             new Kind("FUSESLOT", "TriggerPosFusible", "OnMouseDown", null, "things"),
             new Kind("PARTSLOT", "TriggerPosRepuestoEnResistor", "OnMouseDown", null, "things"),
@@ -111,7 +114,7 @@ namespace ControlSwitch
             "AgarrarObjeto", "DepositoObjetoAgarrable", "TriggerPosFusible", "TriggerPosRepuestoEnResistor", "CargarFluido",
             "CajaPanelInterruptores", "PuertasConAnimacion", "CompuertaCombustible", "Elevador", "controlTrenElectrico", "controlCrane",
             "NOT_Lonely.NL_RemoteButton", "Resistor", "CAsistente", "CargadorAO", "Automatizaciones", "JugadorLocal",
-            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "OnClicMouse", "Bidon", "ObjetoInteractuable", "RepuestoResistor", "Fusible", "Mochila", "CAmbiente", "Interface", "PlayerMove", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
+            "Tablet", "TabletPanelAplicacion", "TabletHomeTarjeta", "Status", "MensajeDeConfirmacion", "MC_BotonPresionado", "OnClicMouse", "Bidon", "ObjetoInteractuable", "RepuestoResistor", "Fusible", "JugadorLocal+CMochila", "CAmbiente", "Interface", "PlayerMove", "PulsadorBoton", "InterruptorTecla", "InterruptorPalanca",
         };
 
         private class Found
@@ -156,7 +159,7 @@ namespace ControlSwitch
             found = null;
             kind = KindOf(id);
             if (kind == null) return "no control has this id";
-            foreach (Found f in kind.List == "tablet" ? OnTablet(kind) : Controls(kind))
+            foreach (Found f in kind.List == "tablet" ? OnTablet(kind) : kind.List == "backpack" ? InBackpack(kind) : Controls(kind))
             {
                 if (f.Id != id) continue;
                 if (found != null) return "more than one control has this id";
@@ -177,6 +180,7 @@ namespace ControlSwitch
             {
                 case "TABLET":
                 case "TOGGLE":
+                case "BACKPACK":
                     if (!true.Equals(Get(c, "m_Interactable"))) return "the button is not clickable";
                     break;
                 case "SELECTOR": return SelectorSteps(a, c);
@@ -203,7 +207,7 @@ namespace ControlSwitch
                     }
                     return trouble ?? AddStep(a, c, "OnRelease");
             }
-            a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.List == "things";
+            a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET" || kind.Name == "BACKPACK" || kind.List == "things";
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
             if (!a.IsPress && (a.State == null || a.State.FieldType != typeof(bool))) return "cannot read the state";
             return AddStep(a, c, kind.Method);
@@ -548,6 +552,25 @@ namespace ControlSwitch
             return all;
         }
 
+        // The buttons of the backpack screen, while it is open.
+        private static List<Found> InBackpack(Kind kind)
+        {
+            var all = new List<Found>();
+            MonoBehaviour player = Player();
+            object bag = player == null ? null : Get(player, "Mochila");
+            var view = bag == null ? null : Get(bag, "_vistaCanvas") as Component;
+            if (view == null) return all;
+            foreach (MonoBehaviour c in Live(kind.TypeName))
+            {
+                if (!c.isActiveAndEnabled || !c.transform.IsChildOf(view.transform)) continue;
+                string raw = RawLabel(c.transform);
+                string title = ControlNames.Title(raw);
+                all.Add(new Found { Control = c, Label = ControlNames.Tidy(ControlNames.NoTags(raw)), Name = ControlNames.Token(title.Length > 0 ? title : c.gameObject.name) });
+            }
+            SetIds(all, kind.Name);
+            return all;
+        }
+
         // The buttons of an open page are not below their app's component, so the open page itself is checked too.
         private static string OpenPageRefusal()
         {
@@ -642,21 +665,21 @@ namespace ControlSwitch
         {
             if (what == "dialog") return DialogJson();
             if (what == "player") return PlayerJson();
-            if (what != "tablet" && what != "controls" && what != "things") return null;
+            if (what != "tablet" && what != "controls" && what != "things" && what != "backpack") return null;
             var all = new List<Found>();
             foreach (Kind kind in Kinds)
                 if (kind.List == what)
-                    all.AddRange(what == "tablet" ? OnTablet(kind) : Controls(kind));
+                    all.AddRange(what == "tablet" ? OnTablet(kind) : what == "backpack" ? InBackpack(kind) : Controls(kind));
             all.Sort((x, y) => string.CompareOrdinal(x.Id, y.Id));
             var sb = new StringBuilder("{\"list\":").Append(Json(what)).Append(",\"outcome\":\"success\",\"controls\":[");
             for (int i = 0; i < all.Count; i++)
             {
                 Found f = all[i];
                 sb.Append(i == 0 ? "\n" : ",\n").Append("{\"id\":").Append(Json(f.Id));
-                if (what == "tablet") sb.Append(",\"label\":").Append(Json(f.Label)).Append(",\"clickable\":").Append(true.Equals(Get(f.Control, "m_Interactable")) ? "true" : "false");
-                if (what != "tablet" || f.State != null) sb.Append(",\"state\":").Append(Json(GeneralState(f.Control, f.State)));
+                if (what == "tablet" || what == "backpack") sb.Append(",\"label\":").Append(Json(f.Label)).Append(",\"clickable\":").Append(true.Equals(Get(f.Control, "m_Interactable")) ? "true" : "false");
+                if (what != "tablet" && what != "backpack" || f.State != null) sb.Append(",\"state\":").Append(Json(GeneralState(f.Control, f.State)));
                 if (what == "things") sb.Append(",\"place\":").Append(Json(Place(f.Control.transform)));
-                if (what != "tablet") sb.Append(",\"active\":").Append(f.Control.isActiveAndEnabled ? "true" : "false");
+                if (what != "tablet" && what != "backpack") sb.Append(",\"active\":").Append(f.Control.isActiveAndEnabled ? "true" : "false");
                 if (true.Equals(Get(f.Control, "TieneProtector"))) sb.Append(",\"cover\":true");
                 if (f.Refusal != null) sb.Append(",\"refused\":").Append(Json(f.Refusal));
                 sb.Append('}');

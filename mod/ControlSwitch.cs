@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.11.0";
+        internal const string Version = "0.12.0";
         private ControlServer server;
 
         private void Awake()
@@ -245,8 +245,8 @@ namespace ControlSwitch
             a.Wanted = parts[1];
             if (a.Control == "LIST")
             {
-                string list = ListJson(a.Wanted);
-                if (list == null) return "the list must be controls, tablet, things, player or dialog";
+                string list = a.Wanted.StartsWith("type:", StringComparison.Ordinal) ? TypeJson(a.Wanted.Substring(5)) : ListJson(a.Wanted);
+                if (list == null) return "the list must be controls, tablet, things, backpack, player, dialog or type:<class name>";
                 Deliver(a, list, DateTime.UtcNow);
                 return null;
             }
@@ -836,23 +836,42 @@ namespace ControlSwitch
                 Type type = game.GetType(name, false);
                 foreach (Assembly other in AppDomain.CurrentDomain.GetAssemblies()) if (type == null) type = other.GetType(name, false);
                 sb.Append(name).Append(type == null ? ": not found\n" : " : " + type.BaseType + "\n");
-                if (type == null) continue;
-                foreach (Type e in type.GetNestedTypes(Declared)) if (e.IsEnum) sb.Append("  Enum ").Append(e.Name).Append(": ").Append(string.Join(", ", Enum.GetNames(e))).Append('\n');
-                foreach (MemberInfo m in type.GetMembers(Declared))
-                {
-                    if (!(m is FieldInfo) && !(m is MethodBase)) continue;
-                    try
-                    {
-                        sb.Append("  ").Append(m.MemberType).Append(": ").Append(m);
-                        var method = m as MethodBase;
-                        if (method != null) foreach (ParameterInfo q in method.GetParameters()) sb.Append(" | ").Append(q.Name);
-                        sb.Append('\n');
-                    }
-                    catch (Exception e) { sb.Append("  ").Append(m.Name).Append(" (").Append(e.GetType().Name).Append(")\n"); }
-                }
+                if (type != null) AppendMembers(sb, type);
             }
             File.WriteAllText(Path.Combine(Dir, "members.txt"), sb.ToString(), new UTF8Encoding(false));
             Log.LogInfo("Wrote members.txt");
+        }
+
+        // The same for one class, with its nested classes, on request.
+        private static string TypeJson(string name)
+        {
+            foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type type = a.GetType(name, false);
+                if (type == null) continue;
+                var sb = new StringBuilder(type + " : " + type.BaseType + "\n");
+                AppendMembers(sb, type);
+                return "{\"list\":\"type\",\"outcome\":\"success\",\"members\":" + Json(sb.ToString()) + "}\n";
+            }
+            return "{\"list\":\"type\",\"outcome\":\"failed\",\"detail\":\"no such class\"}\n";
+        }
+
+        private static void AppendMembers(StringBuilder sb, Type type)
+        {
+            foreach (Type n in type.GetNestedTypes(Declared)) if (!n.IsEnum) sb.Append("  Nested ").Append(n.FullName).Append('\n');
+            foreach (Type e in type.GetNestedTypes(Declared)) if (e.IsEnum) sb.Append("  Enum ").Append(e.Name).Append(": ").Append(string.Join(", ", Enum.GetNames(e))).Append('\n');
+            foreach (MemberInfo m in type.GetMembers(Declared))
+            {
+                if (!(m is FieldInfo) && !(m is MethodBase)) continue;
+                try
+                {
+                    sb.Append("  ").Append(m.MemberType).Append(": ").Append(m);
+                    var method = m as MethodBase;
+                    if (method != null) foreach (ParameterInfo q in method.GetParameters()) sb.Append(" | ").Append(q.Name);
+                    sb.Append('\n');
+                }
+                catch (Exception e) { sb.Append("  ").Append(m.Name).Append(" (").Append(e.GetType().Name).Append(")\n"); }
+            }
         }
     }
 
