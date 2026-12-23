@@ -12,11 +12,11 @@ $ErrorActionPreference = 'Stop'
 
 # Only Unity and .NET libraries and BepInEx. The game's own code is not referenced.
 $managed = Join-Path $GameDir 'Nucleares_Data\Managed'
-$references = @('mscorlib', 'netstandard', 'System', 'System.Core', 'UnityEngine', 'UnityEngine.CoreModule' | ForEach-Object { "/reference:$managed\$_.dll" })
+$references = @('mscorlib', 'netstandard', 'System', 'System.Core', 'UnityEngine', 'UnityEngine.CoreModule', 'UnityEngine.AIModule', 'UnityEngine.PhysicsModule' | ForEach-Object { "/reference:$managed\$_.dll" })
 $references += "/reference:$GameDir\BepInEx\core\BepInEx.dll"
 
 foreach ($name in 'ControlSwitch', 'ControlExplorer') {
-    $sources = if ($name -eq 'ControlSwitch') { 'ControlSwitch.cs', 'AnyControl.cs', 'ControlServer.cs' } else { "$name.cs" }
+    $sources = if ($name -eq 'ControlSwitch') { 'ControlSwitch.cs', 'AnyControl.cs', 'Walking.cs', 'ControlServer.cs' } else { "$name.cs" }
     & $Csc /nologo /noconfig /nostdlib+ /target:library /langversion:7.3 /optimize+ /warn:4 "/out:$PSScriptRoot\$name.dll" $references ($sources | ForEach-Object { "$PSScriptRoot\$_" })
     if ($LASTEXITCODE -ne 0) { throw "$name did not compile" }
     "$name.dll $((Get-FileHash "$PSScriptRoot\$name.dll").Hash)"

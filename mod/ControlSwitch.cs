@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.9.1";
+        internal const string Version = "0.10.0";
         private ControlServer server;
 
         private void Awake()
@@ -148,7 +148,7 @@ namespace ControlSwitch
             public float SpeedBefore;
             public readonly Queue<Step> Steps = new Queue<Step>(); // for the general ids
             public float NextStep;
-            public Transform WalkTo; // only for GO
+            public Walk Walk; // only for GO
             public int Changes;
             public float Start, LastChange;
 
@@ -328,6 +328,7 @@ namespace ControlSwitch
 
         private void Call(Attempt a, float now)
         {
+            if (a.Walk != null) return; // it starts on the next frame
             try
             {
                 if (!a.IsGeneral) a.Click.Invoke(a.Button, null);
@@ -338,9 +339,7 @@ namespace ControlSwitch
                     a.Start = now;
                     MonoBehaviour before = OpenDialog();
                     string title = DialogTitle(before);
-                    object returned = step.Method.Invoke(step.On, step.Args);
-                    var routine = returned as System.Collections.IEnumerator; // walking takes many frames
-                    if (routine != null) step.On.StartCoroutine(routine);
+                    step.Method.Invoke(step.On, step.Args);
                     // Only a window that this very call opened counts, not one the player opens a moment later.
                     MonoBehaviour dialog = OpenDialog();
                     if (dialog != null && (dialog != before || DialogTitle(dialog) != title))
@@ -540,6 +539,7 @@ namespace ControlSwitch
                 return;
             }
 
+            if (a.Walk != null) { KeepWalking(a, now); return; }
             if (a.Steps.Count > 0)
             {
                 if (now < a.NextStep) return;
@@ -567,15 +567,6 @@ namespace ControlSwitch
             }
             if (a.IsPress) return;
             string state = ReadState(a);
-            if (a.WalkTo != null)
-            {
-                if (state != a.After) { a.After = state; a.LastChange = now; a.Changes++; }
-                if (now - a.LastChange < PressWatchSeconds && now - a.Start < WalkSeconds) return;
-                attempt = null;
-                float metres = Vector3.Distance(a.Holder.transform.position, a.WalkTo.position);
-                Finish(a, metres <= NearMetres ? "success" : "failed", "now " + Num(metres) + " m away");
-                return;
-            }
             if (state != a.After)
             {
                 a.Changes++;
@@ -606,7 +597,7 @@ namespace ControlSwitch
 
         private static string ReadState(Attempt a)
         {
-            if (a.IsGeneral) return a.WalkTo != null ? Place(a.Holder.transform) : a.Control.StartsWith("DIALOG/", StringComparison.Ordinal) ? (OpenDialog() == null ? "closed" : "open") : GeneralState(a.Holder, a.State);
+            if (a.IsGeneral) return a.Walk != null ? Place(a.Holder.transform) : a.Control.StartsWith("DIALOG/", StringComparison.Ordinal) ? (OpenDialog() == null ? "closed" : "open") : GeneralState(a.Holder, a.State);
             if (a.IsTrim) return Num(TurbineNumber(a.Holder, "_lastRPM"));
             if (a.IsRequest) return RequestState(a.Holder);
             bool v = (bool)a.State.GetValue(a.Holder);

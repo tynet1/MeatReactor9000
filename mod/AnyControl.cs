@@ -15,9 +15,10 @@
 //   "LIST things"          items, fuse and part slots, battery places, filler caps, doors and crane buttons
 //   "ITEM/, FUSESLOT/, PARTSLOT/, PLACE/, DOOR/, HATCH/, CRANE/<id> press"  what a click on one of them does
 //                          (HATCH: the doors of panel boxes and the resistor bank; FILL is listed but refused)
-//   "GO/<any id> near"     walks to a control or thing, with the game's own way of moving the player
+//   "GO/<any id> near"     walks to a control or thing: see Walking.cs
 //   "LIST player"          what the player holds and carries, and where they stand
 //   "PLAYER/tablet on|off", "PLAYER/drop press"
+//   "PLAYER/speed NORMAL|FAST|FASTEST|FASTTIME|CONGELADO"   the game speed; CONGELADO freezes time and may cost points
 //   "LIST dialog"          the confirmation window that is open now
 //   "DIALOG/text <value>", "DIALOG/accept press", "DIALOG/cancel press", "DIALOG/plus press", "DIALOG/minus press"
 //
@@ -39,8 +40,6 @@ namespace ControlSwitch
         private const float PressWatchSeconds = 1.5f;
         private const float StepSeconds = 0.3f; // between the steps of one request
         private const float KeySeconds = 1.5f; // between keys: the player's hand has to reach each one
-        private const float WalkSeconds = 20f;
-        private const float NearMetres = 4f;
         private const string UiToggle = "UnityEngine.UI.Toggle";
         private const string Dialog = "MensajeDeConfirmacion";
 
@@ -144,7 +143,7 @@ namespace ControlSwitch
             if (StartsWith(a.Control, "GO/"))
             {
                 if (a.Wanted != "near") return "the state must be near";
-                return Find(a.Control.Substring("GO/".Length), out kind, out found) ?? WalkSteps(a, found.Control);
+                return Find(a.Control.Substring("GO/".Length), out kind, out found) ?? StartWalk(a, found.Control);
             }
             string problem = Find(a.Control, out kind, out found);
             if (problem != null) return problem;
@@ -224,24 +223,37 @@ namespace ControlSwitch
             if (player == null) return "cannot find the player";
             a.Holder = a.Button = player;
             a.IsPress = true;
-            if (a.Control == "PLAYER/tablet") return a.Wanted == "on" || a.Wanted == "off" ? AddStep(a, player, "MostrarTablet", a.Wanted == "on") : "the state must be on or off";
+            if (a.Control == "PLAYER/tablet")
+            {
+                List<MonoBehaviour> tablets = Live("Tablet");
+                if (tablets.Count != 1) return "found " + tablets.Count + " tablets, expected 1";
+                if (a.Wanted == "off") return AddStep(a, tablets[0], "Desactivar");
+                if (a.Wanted != "on") return "the state must be on or off";
+                object home = EnumValue(tablets[0], "Activar", 0, "HOME");
+                return home == null ? "cannot find the tablet's home page" : AddStep(a, tablets[0], "Activar", home, player, false);
+            }
+            if (a.Control == "PLAYER/speed")
+            {
+                List<MonoBehaviour> engines = Live("CAmbiente");
+                if (engines.Count != 1) return "found " + engines.Count + " engines, expected 1";
+                object speed = EnumValue(engines[0], "SetVelocidad", 0, a.Wanted);
+                return speed == null ? "the state must be NORMAL, FAST, FASTEST, FASTTIME or CONGELADO" : AddStep(a, engines[0], "SetVelocidad", speed);
+            }
             if (a.Control == "PLAYER/drop") return a.Wanted == "press" ? AddStep(a, player, "SoltarObjetoEnSuelo", false) : "the state must be press"; // false: keep the game's checks
-            return "use PLAYER/tablet or PLAYER/drop";
+            return "use PLAYER/tablet, PLAYER/speed or PLAYER/drop";
         }
 
-        private static string WalkSteps(Attempt a, MonoBehaviour to)
+        // The named value of an enum parameter, or null.
+        private static object EnumValue(MonoBehaviour on, string method, int parameter, string name)
         {
-            MonoBehaviour player = Player();
-            if (player == null) return "cannot find the player";
-            MonoBehaviour goal = null;
-            for (Transform t = to.transform; t != null && goal == null; t = t.parent)
-                foreach (MonoBehaviour c in t.GetComponents<MonoBehaviour>())
-                    for (Type type = c == null ? null : c.GetType(); type != null && goal == null; type = type.BaseType)
-                        if (type.FullName == "ObjetoInteractuable") goal = c;
-            if (goal == null) return "the game has no way to walk to this one";
-            a.Holder = a.Button = player;
-            a.WalkTo = goal.transform;
-            return AddStep(a, player, "DesplazarHasta", goal);
+            for (Type t = on.GetType(); t != null; t = t.BaseType)
+                foreach (MethodInfo m in t.GetMethods(Declared))
+                {
+                    if (m.Name != method || m.GetParameters().Length <= parameter) continue;
+                    Type type = m.GetParameters()[parameter].ParameterType;
+                    if (type.IsEnum && Array.IndexOf(Enum.GetNames(type), name) >= 0) return Enum.Parse(type, name);
+                }
+            return null;
         }
 
         private static string Place(Transform t)
@@ -273,7 +285,7 @@ namespace ControlSwitch
                     names.Add(Json(o != null ? o.name : item == null ? "?" : item.GetType().Name));
                 }
             return "{\"list\":\"player\",\"outcome\":\"success\",\"place\":" + Json(Place(player.transform)) + ",\"holding\":" + Json(Held())
-                + ",\"backpack\":" + (items == null ? "null" : "[" + string.Join(",", names.ToArray()) + "]") + "}\n";
+                + ",\"walking\":" + WalkJson(player) + ",\"backpack\":" + (items == null ? "null" : "[" + string.Join(",", names.ToArray()) + "]") + "}\n";
         }
 
         private static string SelectorSteps(Attempt a, MonoBehaviour c)
@@ -315,7 +327,7 @@ namespace ControlSwitch
             {
                 MonoBehaviour key;
                 if (!keys.TryGetValue(name, out key) || !key.isActiveAndEnabled) return "the keypad has no key " + name;
-                string problem = AddStep(a, key, "PresionarBoton");
+                string problem = AddStep(a, key, "OnMouseDown");
                 if (problem != null) return problem;
             }
             foreach (Step step in a.Steps) step.Pause = KeySeconds;

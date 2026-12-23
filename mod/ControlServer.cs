@@ -51,7 +51,7 @@ namespace ControlSwitch
         private readonly Action<string> log;
         private readonly int pickUpMs, finishMs;
 
-        public ControlServer(string address, int port, string token, string version, Action<string> log, int pickUpMs = 5000, int finishMs = 60000)
+        public ControlServer(string address, int port, string token, string version, Action<string> log, int pickUpMs = 5000, int finishMs = 200000)
         {
             if (string.IsNullOrEmpty(token) || token.Length < 16) throw new ArgumentException("the token must have at least 16 characters");
             this.token = Encoding.UTF8.GetBytes(token);
