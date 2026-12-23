@@ -19,7 +19,7 @@
 //                          (HATCH: the doors of panel boxes and the resistor bank; FILL is listed but refused)
 //   "GO/<any id> near"     walks to a control or thing: see Walking.cs
 //   "LIST player"          what the player holds and carries, and where they stand
-//   "PLAYER/tablet on|off", "PLAYER/drop press"
+//   "PLAYER/tablet on|off", "PLAYER/backpack on|off", "PLAYER/drop press"
 //   "PLAYER/stop press"    ends a walk that is under way (over HTTP only)
 //   "PLAYER/speed NORMAL|FAST|FASTEST|FASTTIME|CONGELADO"   the game speed; CONGELADO freezes time and may cost points
 //   "LIST dialog"          the confirmation window that is open now
@@ -86,6 +86,7 @@ namespace ControlSwitch
         private class Step
         {
             public MonoBehaviour On;
+            public object Part; // of that component, if the method belongs to one
             public MethodInfo Method;
             public object[] Args;
             public float Pause = StepSeconds; // before the next step
@@ -283,6 +284,26 @@ namespace ControlSwitch
                 object home = EnumValue(tablets[0], "Activar", 0, "HOME");
                 return home == null ? "cannot find the tablet's home page" : AddStep(a, tablets[0], "Activar", home, player, false);
             }
+            if (a.Control == "PLAYER/backpack")
+            {
+                object bag = Get(player, "Mochila");
+                if (bag == null) return "cannot find the backpack";
+                if (a.Wanted != "on" && a.Wanted != "off") return "the state must be on or off";
+                var view = Get(bag, "_vistaCanvas") as MonoBehaviour;
+                bool open = view != null && view.isActiveAndEnabled;
+                if (open == (a.Wanted == "on")) return "the backpack is already " + a.Wanted;
+                if (a.Wanted == "off")
+                {
+                    var close = Get(view, "Cerrar") as MonoBehaviour;
+                    return close == null ? "the backpack has no close button" : AddStep(a, close, "Press");
+                }
+                // The same question the game asks when the player presses the key.
+                List<MonoBehaviour> screens = Live("Interface");
+                MethodInfo may = screens.Count == 1 ? screens[0].GetType().GetMethod("IsPuedeMostrarMochila", Declared, null, Type.EmptyTypes, null) : null;
+                if (may == null || may.ReturnType != typeof(bool)) return "cannot tell whether the backpack may be opened now";
+                if (!(bool)may.Invoke(screens[0], null)) return "the game does not allow opening the backpack now";
+                return AddPartStep(a, player, bag, "Mostrar");
+            }
             if (a.Control == "PLAYER/speed")
             {
                 List<MonoBehaviour> engines = Live("CAmbiente");
@@ -291,7 +312,7 @@ namespace ControlSwitch
                 return speed == null ? "the state must be NORMAL, FAST, FASTEST, FASTTIME or CONGELADO" : AddStep(a, engines[0], "SetVelocidad", speed);
             }
             if (a.Control == "PLAYER/drop") return a.Wanted == "press" ? AddStep(a, player, "SoltarObjetoEnSuelo", false) : "the state must be press"; // false: keep the game's checks
-            return "use PLAYER/tablet, PLAYER/speed or PLAYER/drop";
+            return "use PLAYER/tablet, PLAYER/backpack, PLAYER/speed or PLAYER/drop";
         }
 
         // The named value of an enum parameter, or null.
@@ -387,10 +408,12 @@ namespace ControlSwitch
             return AddStep(a, c, "IniciarInteraccion", false);
         }
 
-        private static string AddStep(Attempt a, MonoBehaviour on, string method, params object[] args)
+        private static string AddStep(Attempt a, MonoBehaviour on, string method, params object[] args) { return AddPartStep(a, on, null, method, args); }
+
+        private static string AddPartStep(Attempt a, MonoBehaviour on, object part, string method, params object[] args)
         {
             MethodInfo found = null;
-            for (Type t = on.GetType(); t != null && found == null; t = t.BaseType)
+            for (Type t = (part ?? on).GetType(); t != null && found == null; t = t.BaseType)
                 foreach (MethodInfo m in t.GetMethods(Declared))
                 {
                     ParameterInfo[] p = m.GetParameters();
@@ -400,7 +423,7 @@ namespace ControlSwitch
                     if (fits) found = m;
                 }
             if (found == null) return "this control has no usable " + method + " method";
-            a.Steps.Enqueue(new Step { On = on, Method = found, Args = args.Length == 0 ? null : args });
+            a.Steps.Enqueue(new Step { On = on, Part = part, Method = found, Args = args.Length == 0 ? null : args });
             return null;
         }
 

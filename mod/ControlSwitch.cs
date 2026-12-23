@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.12.1";
+        internal const string Version = "0.13.0";
         private ControlServer server;
 
         private void Awake()
@@ -339,7 +339,7 @@ namespace ControlSwitch
                     a.Start = now;
                     MonoBehaviour before = OpenDialog();
                     string title = DialogTitle(before);
-                    step.Method.Invoke(step.On, step.Args);
+                    step.Method.Invoke(step.Part ?? step.On, step.Args);
                     // Only a window that this very call opened counts, not one the player opens a moment later.
                     MonoBehaviour dialog = OpenDialog();
                     if (dialog != null && (dialog != before || DialogTitle(dialog) != title))
