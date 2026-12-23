@@ -17,6 +17,7 @@ class Plant:
         self.now = {power.RODS: 92.6, power.BYPASS: 6.0, power.VALVE: 4.0, power.FEED: 8.0}
         self.want, self.sent = dict(self.now), []
         self.over = {}  # readings to fake
+        self.lose = []  # the next order of each of these gets lost
         self.down = self.no_guard = self.stuck_pump = False
         self.capacity, self.top, self.low_water, self.most_bank = 68.0, 0.0, 1e9, 0.0
 
@@ -50,12 +51,15 @@ class Plant:
                 "CORE_INTEGRITY": 100, "CONDENSER_PRESSURE": 0.05, "COOLANT_SEC_2_PRESSURE": self.steam, "COOLANT_SEC_2_LIQUID_VOLUME": self.water,
                 "RODS_POS_ACTUAL": self.now[power.RODS], "STEAM_TURBINE_2_BYPASS_ACTUAL": self.now[power.BYPASS], "MSCV_2_OPENING_ACTUAL": self.now[power.VALVE],
                 "COOLANT_SEC_CIRCULATION_PUMP_2_SPEED": self.now[power.FEED], "STEAM_GEN_2_OUTLET": main + bypass, "GENERATOR_2_KW": self.made() * 1000,
-                "GENERATOR_2_BREAKER": False, "RES_ABSORPTION_CAPACITY_MW": self.capacity, "RES_EFFECTIVELY_DERIVED_ENERGY_MW": self.bank(),
+                "GENERATOR_2_BREAKER": False, "POWER_DEMAND_MW": self.demand, "RES_ABSORPTION_CAPACITY_MW": self.capacity, "RES_EFFECTIVELY_DERIVED_ENERGY_MW": self.bank(),
                 "RESISTOR_BANKS_JSON": '{"resistors":{"a":{"Temperature":30}}}', **self.over}
 
     def post(self, name, value):
         assert name in nuc.COMMANDS and name in self.want, name
         self.sent.append((self.t, name, float(value)))
+        if name in self.lose:
+            self.lose.remove(name)
+            return
         self.want[name] = float(value)
 
 
@@ -111,5 +115,11 @@ s, log, p = run(START + 300, lambda i, s: i == START and (s.folder / guard.TRIP)
 check("guard tripped: ends", log.kinds()[-1] == "guard_has_tripped")
 s, log, p = run(START + 5, lambda i, s: i == START and setattr(s, "core", 335.0))
 check("core above 330: rods go in one point", [v for t, n, v in s.sent if n == power.RODS and t > START][:1] and p.rods >= 91)
+s, log, p = run(5400, lambda i, s: i == 5 and s.lose.extend([power.RODS, power.VALVE]))
+check("a lost rod and valve order is sent again", p.reached and p.backed_off is None and not s.lose, p.backed_off)
+s, log, p = run(START + 300, lambda i, s: i % 50 == 0 and (s.folder / guard.ALIVE).write_text(""))
+check("an unfinished guard file isn't a missing guard", p.backed_off is None, p.backed_off)
+s, log, p = run(START, lambda i, s: (setattr(s, "capacity", 0.0), s.over.update(RES_EFFECTIVELY_DERIVED_ENERGY_MW=0)))
+check("a bank that is off: output stays near demand", s.made() < s.demand + 6.5, round(s.made(), 1))
 print("FAILED" if failed else "all passed")
 raise SystemExit(failed)

@@ -32,9 +32,10 @@ class Power:
         self.plant, self.log, self.folder, self.target, self.wall = plant, log, folder, target, wall
         self.history = collections.deque()
         self.rods = self.bypass = self.valve = self.feed = None  # what it last ordered
-        self.rods_at = self.bypass_at = self.valve_at = self.feed_at = float("-inf")
+        self.rods_at = self.bypass_at = self.valve_at = self.feed_at = self.rods_resent = self.valve_resent = float("-inf")
         self.over_bank_since = self.backed_off = self.stamp = None
         self.shown = float("-inf")
+        self.guard_seen = wall()  # gives the guard 15 s to show itself
         self.reached = False
 
     def change(self, i, seconds):
@@ -96,10 +97,10 @@ class Power:
         why = self.outside(r, t, rods, water, steam, capacity)
         if why:
             self.back_off(why)
-        self.move_rods(t, core)
+        self.move_rods(t, core, rods)
         self.move_feed(t, water, flow, pump)
         self.move_bypass(t, steam)
-        self.move_valve(t, core, steam, valve, made, taken)
+        self.move_valve(t, core, steam, valve, made, taken, v("POWER_DEMAND_MW"), capacity)
 
         if t - self.shown >= 60:
             self.shown = t
@@ -121,9 +122,10 @@ class Power:
         except (ValueError, AttributeError):
             hot = 0
         try:
-            guarded = t - float((self.folder / guard.ALIVE).read_text()) < 15
+            self.guard_seen = float((self.folder / guard.ALIVE).read_text())
         except (OSError, ValueError):
-            guarded = False
+            pass  # the guard may be writing it this moment
+        guarded = t - self.guard_seen < 15
         self.capacity = max(self.capacity, capacity)
         checks = (
             (bool(r.get("ALARMS_ACTIVE")), f"alarm: {r.get('ALARMS_ACTIVE')}"),
@@ -140,9 +142,12 @@ class Power:
         )
         return next((text for bad, text in checks if bad), None)
 
-    def move_rods(self, t, core):
+    def move_rods(self, t, core, rods):
         d30, d15, d3 = self.change(1, 30), self.change(1, 15), self.change(1, 3)
         since = t - self.rods_at
+        if since > 12 and abs(rods - self.rods) > 0.06 and t - self.rods_resent > 12:  # the order may have been lost
+            self.rods_resent = t
+            self.order(RODS, self.rods)
         back = 0
         if core > 330 and since > 5:
             back = 1.0
@@ -191,12 +196,15 @@ class Power:
                 self.bypass, self.bypass_at = to, t
                 self.order(BYPASS, to)
 
-    def move_valve(self, t, core, steam, valve, made, taken):
+    def move_valve(self, t, core, steam, valve, made, taken, demand, capacity):
         if taken <= BANK_MAX:
             self.over_bank_since = None
         elif self.over_bank_since is None:
             self.over_bank_since = t
-        if abs(valve - self.valve) >= 0.1:  # still moving
+        if abs(valve - self.valve) >= 0.1:  # still moving, or the order was lost
+            if t - self.valve_at > 15 and t - self.valve_resent > 15:
+                self.valve_resent = t
+                self.order(VALVE, self.valve)
             return
         each = made / valve if valve >= 1 else 6.0  # MW for one percent
         since = t - self.valve_at
@@ -204,7 +212,8 @@ class Power:
         if self.valve > BACK_OFF_VALVE and since > 8 and (self.backed_off or too_much or steam < 56 or (since > 60 and made - each / 2 > self.target)):
             self.set_valve(t, self.valve - 1, made)
         elif (not self.backed_off and since >= 60 and self.valve < VALVE_LIMIT and core >= 295 and steam >= STEAM - 1
-              and (self.change(2, 30) or 0) > -0.7 and made + each / 2 < self.target and taken + each <= BANK_MAX):
+              and (self.change(2, 30) or 0) > -0.7 and made + each / 2 < self.target and taken + each <= BANK_MAX
+              and demand is not None and made + each - demand <= capacity):  # a bank that is off takes nothing
             self.set_valve(t, self.valve + 1, made)
 
     def set_valve(self, t, to, made):

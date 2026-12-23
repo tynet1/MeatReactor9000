@@ -117,6 +117,7 @@ namespace ControlSwitch
                     foreach (MonoBehaviour door in t.GetComponents<MonoBehaviour>())
                     {
                         if (door == null || door.GetType().Name != "PuertasConAnimacion" || !door.isActiveAndEnabled || w.Pressed.Contains(door)) continue;
+                        if (EnumName(Get(door, "Estado")) == "ABIERTA") continue; // a press would shut it
                         w.Pressed.Add(door);
                         MethodInfo press = door.GetType().GetMethod("Alternar", Declared, null, Type.EmptyTypes, null);
                         if (press == null) continue;

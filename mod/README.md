@@ -124,14 +124,14 @@ In the game, on V 2.2.26.229:
 | Starting the webserver from the tablet, with its confirmation window | The fuel keypad and loading fuel |
 | Key switches, push buttons, selectors, doors, the elevator, a dial | The buttons on the crane's hanging remote: use the tablet |
 | Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
-| Walking between the control room and the resistor bank | Closing the bank's door |
+| Walking between the control room and the resistor bank, and opening and closing its door | |
 | Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed | Fuses, panel boxes and filler caps: refused for now |
 | Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
 
 | Script | In the game | Offline only |
 |---|---|---|
 | `drive.py` | An earlier version did one startup, 21 min 4 s to the grid, with some steps by hand | The current order of steps |
-| `power.py` | Its forerunner went from 24 to 40 MW in 20 minutes and held it until the game was closed | This tidied version, and its limits |
+| `power.py` | Holding 40 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | Its limits, and the climb in this version |
 | `guard.py` | Ran alongside, never had to act | Its limits |
 
 Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
