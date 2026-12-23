@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.8.0";
+        internal const string Version = "0.8.1";
         private ControlServer server;
 
         private void Awake()
@@ -148,7 +148,6 @@ namespace ControlSwitch
             public float SpeedBefore;
             public readonly Queue<Step> Steps = new Queue<Step>(); // for the general ids
             public float NextStep;
-            public int DialogBefore;
             public int Changes;
             public float Start, LastChange;
 
@@ -165,6 +164,7 @@ namespace ControlSwitch
         private void Update()
         {
             float now = Time.realtimeSinceStartup; // real time, so it also works while paused
+            if (modDialog != null && !modDialog.isActiveAndEnabled) modDialog = null; // closed: if the player opens it again, it is theirs
             try
             {
                 if (attempt != null)
@@ -313,8 +313,6 @@ namespace ControlSwitch
                 return null;
             }
             attempt = a;
-            MonoBehaviour dialog = OpenDialog();
-            a.DialogBefore = dialog == null ? 0 : dialog.GetInstanceID();
             Click(a, now);
             return null;
         }
@@ -337,7 +335,16 @@ namespace ControlSwitch
                     Step step = a.Steps.Dequeue();
                     a.NextStep = now + StepSeconds;
                     a.Start = now;
+                    MonoBehaviour before = OpenDialog();
+                    string title = DialogTitle(before);
                     step.Method.Invoke(step.On, step.Args);
+                    // Only a window that this very call opened counts, not one the player opens a moment later.
+                    MonoBehaviour dialog = OpenDialog();
+                    if (dialog != null && (dialog != before || DialogTitle(dialog) != title))
+                    {
+                        modDialog = dialog;
+                        modDialogTitle = DialogTitle(dialog);
+                    }
                 }
             }
             catch (TargetInvocationException e)
@@ -548,11 +555,10 @@ namespace ControlSwitch
                 attempt = null;
                 a.After = ReadState(a);
                 MonoBehaviour dialog = OpenDialog();
-                bool opened = dialog != null && dialog.GetInstanceID() != a.DialogBefore;
-                if (opened) modDialog = dialog.GetInstanceID();
-                Finish(a, "clicked", opened ? "a confirmation window opened: see LIST dialog" : "read the plant to see what it did");
+                Finish(a, "clicked", dialog != null ? "a confirmation window is open: see LIST dialog" : "read the plant to see what it did");
                 return;
             }
+            if (a.IsPress) return;
             string state = ReadState(a);
             if (state != a.After)
             {
@@ -854,7 +860,7 @@ namespace ControlSwitch
             return sb.ToString();
         }
 
-        // What a card is called, without the live values around it: its first bold text, otherwise its first line with text.
+        // What a card is called, without the live values around it: its first bold text, otherwise the first of its texts.
         public static string Title(string raw)
         {
             string s = raw ?? "";
@@ -862,7 +868,7 @@ namespace ControlSwitch
             int end = start < 0 ? -1 : s.IndexOf("</b>", start, StringComparison.OrdinalIgnoreCase);
             string title = end > start ? Tidy(NoTags(s.Substring(start + 3, end - start - 3))) : "";
             if (title.Length > 0) return title;
-            foreach (string line in s.Split('\n', '\r'))
+            foreach (string line in s.Split('\f')) // a line break can be inside a title, as in Start operations
             {
                 title = Tidy(NoTags(line));
                 if (title.Length > 0) return title;

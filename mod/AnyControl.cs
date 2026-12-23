@@ -35,7 +35,8 @@ namespace ControlSwitch
         private const string Dialog = "MensajeDeConfirmacion";
 
         internal static string[] Blocked = new string[0]; // from the settings: parts of ids to refuse
-        private static int modDialog; // the confirmation window that a request opened; only that one may be accepted
+        private static MonoBehaviour modDialog; // the confirmation window that a request opened; only that one may be accepted
+        private static string modDialogTitle; // the game could show another question in the same window
 
         private class Kind
         {
@@ -137,6 +138,7 @@ namespace ControlSwitch
                     break;
                 case "SELECTOR": return SelectorSteps(a, c);
                 case "KEYPAD": return KeypadSteps(a, c);
+                case "FUSEBOX": return "not usable yet: its state read off on every box while the plant was running, so \"on\" could cut the power";
                 case "KNOB":
                     a.IsPress = true;
                     if (a.Wanted != "up" && a.Wanted != "down") return "the state must be up or down";
@@ -145,7 +147,7 @@ namespace ControlSwitch
             a.IsPress = kind.Name == "BUTTON" || kind.Name == "TABLET";
             if (a.IsPress ? a.Wanted != "press" : a.Wanted != "on" && a.Wanted != "off") return "the state must be " + (a.IsPress ? "press" : "on or off");
             if (!a.IsPress && (a.State == null || a.State.FieldType != typeof(bool))) return "cannot read the state";
-            return kind.Name == "FUSEBOX" ? AddStep(a, c, kind.Method, true) : AddStep(a, c, kind.Method);
+            return AddStep(a, c, kind.Method);
         }
 
         private static string SelectorSteps(Attempt a, MonoBehaviour c)
@@ -166,6 +168,7 @@ namespace ControlSwitch
         private static string KeypadSteps(Attempt a, MonoBehaviour c)
         {
             a.IsPress = true;
+            if (true.Equals(Get(c, "UnDecimal"))) return "this keypad has a decimal digit, so 93 could be taken as 9.3: use the webserver";
             if (a.Wanted.Length > 5) return "the number is too long";
             foreach (char d in a.Wanted) if (d < '0' || d > '9') return "the state must be a whole number";
             float most = Get(c, "MaximoValor") is float ? (float)Get(c, "MaximoValor") : Get(c, "MaximoValor") is int ? (int)Get(c, "MaximoValor") : float.NaN;
@@ -215,6 +218,14 @@ namespace ControlSwitch
             return null;
         }
 
+        private static string DialogTitle(MonoBehaviour d)
+        {
+            var title = d == null ? null : Get(d, "Titulo") as Component;
+            return title == null ? "" : Get(title, "m_text") as string ?? "";
+        }
+
+        private static bool IsModDialog(MonoBehaviour d) { return d != null && d == modDialog && DialogTitle(d) == modDialogTitle; }
+
         private static string FindDialogStep(Attempt a)
         {
             MonoBehaviour d = OpenDialog();
@@ -224,7 +235,7 @@ namespace ControlSwitch
             string what = a.Control.Substring("DIALOG/".Length);
             if (what != "cancel")
             {
-                if (d.GetInstanceID() != modDialog) return "this window was not opened by a request, so only the player may answer it";
+                if (!IsModDialog(d)) return "this window was not opened by a request, so only the player may answer it";
                 string page = OpenPageRefusal();
                 if (page != null) return page;
             }
@@ -254,7 +265,7 @@ namespace ControlSwitch
                     if (c == null || !c.gameObject.activeInHierarchy) continue;
                     sb.Append(',').Append(Json(field)).Append(':').Append(Json(Get(c, "m_Text") as string ?? ControlNames.Tidy(ControlNames.NoTags(RawLabel(c.transform)))));
                 }
-                sb.Append(",\"opened_by_request\":").Append(d.GetInstanceID() == modDialog ? "true" : "false");
+                sb.Append(",\"opened_by_request\":").Append(IsModDialog(d) ? "true" : "false");
             }
             return sb.Append("}\n").ToString();
         }
@@ -262,11 +273,21 @@ namespace ControlSwitch
         private static string GeneralState(MonoBehaviour c, FieldInfo state)
         {
             if (c == null) return "gone"; // a tablet page that was replaced
+            if (c.GetType().FullName == "Regulador") return KnobValue(c);
             object v = state == null ? null : state.GetValue(c);
             if (v is bool) return (bool)v ? "on" : "off";
             if (v == null) return "unknown";
             if (v is string) return (string)v;
             return v.GetType().IsEnum ? EnumName(v) : v is int || v is float ? Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) : "unknown";
+        }
+
+        // A dial keeps its value in no field, so this asks its own GetValor.
+        private static string KnobValue(MonoBehaviour c)
+        {
+            MethodInfo m = c.GetType().GetMethod("GetValor", Declared, null, Type.EmptyTypes, null);
+            if (m == null || m.ReturnType != typeof(float) || !c.isActiveAndEnabled) return "unknown";
+            try { return ((float)m.Invoke(c, null)).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
+            catch (TargetInvocationException) { return "unknown"; }
         }
 
         private static List<Found> Controls(Kind kind)
@@ -345,7 +366,7 @@ namespace ControlSwitch
             return null;
         }
 
-        // Every text below the object, one per line, with its formatting tags.
+        // Every text below the object, with its formatting tags and a form feed between two of them.
         private static string RawLabel(Transform t)
         {
             var sb = new StringBuilder();
@@ -354,7 +375,7 @@ namespace ControlSwitch
                 if (c == null) continue;
                 string text = Get(c, "m_text") as string ?? Get(c, "m_Text") as string;
                 if (string.IsNullOrEmpty(text)) continue;
-                if (sb.Length > 0) sb.Append('\n');
+                if (sb.Length > 0) sb.Append('\f');
                 sb.Append(text);
                 if (sb.Length > 400) break;
             }
