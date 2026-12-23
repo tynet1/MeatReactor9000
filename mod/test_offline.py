@@ -1,6 +1,6 @@
 """Offline tests. A crude made-up plant with its own clock: it checks the scripts' logic, not the game's physics."""
 import http.server, json, pathlib, sys, tempfile, threading, time, urllib.parse
-import drive, guard, nuc
+import city_answer, drive, guard, nuc, web_start
 
 
 class Quiet:
@@ -17,17 +17,36 @@ class Sim:
         self.s.update(GAME_SIM_SPEED=1.0, CORE_TEMP=15.0, CORE_PRESSURE=1.0, CORE_INTEGRITY=100.0, CORE_BAY_1_STATE=2, RODS_POS_ORDERED="",
                       RODS_POS_ACTUAL=100.0, COOLANT_SEC_2_LIQUID_VOLUME=39000.0, CONDENSER_PRESSURE=1.0, MSCV_2_OPENING_ACTUAL=100.0,
                       GENERATOR_2_BREAKER=True, VACUUM_RETENTION_TANK_VOLUME=1000.0, CONDENSER_VACUUM_PUMP_MODE="STARTUP",
-                      EMERGENCY_GENERATOR_1_MODE="MANUAL", PRESSURIZER_PRESSURE=1.0, PRESSURIZER_TEMPERATURE=15.0, STEAM_TURBINE_2_INSTALLED=True)
+                      GENERATOR_0_BREAKER=True, GENERATOR_1_BREAKER=True, EMERGENCY_GENERATOR_1_MODE="MANUAL", PRESSURIZER_PRESSURE=1.0, PRESSURIZER_TEMPERATURE=15.0, STEAM_TURBINE_2_INSTALLED=True)
+        self.s.update({n: 100.0 for n in nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL}); self.key_works = True; self.unreadable = None; self.only_three = False; self.more_bays = 0; self.bad_load = False; self.s.update({f"CORE_BAY_{i}_STATE": 0 for i in range(2, 10)}); self.moved_unlinked = False; self.answer_at = 60; self.city = None; self.history = False
         self.want = {"rods": 100.0, "mscv": 100.0, "bypass": 0.0, "core": 0.0, "sec": 0.0}
-        self.mods, self.water_at, self.fuel_at, self.hot = set(), None, None, 1.0
-        self.max_rpm = 0; self.no_power = False; self.offset = -9; self.early = []; self.screen = True; self.requested = False; self.closed_at = None
+        self.starts_at = 97.0; self.mods, self.water_at, self.fuel_at, self.hot = set(), None, None, 1.0
+        self.max_rpm = 0; self.no_power = False; self.offset = -9; self.early = []; self.screen = True; self.tablet = self.page = False; self.requested = False; self.closed_at = None
         self.s.update(EMERGENCY_GENERATOR_1_STATUS="GENERANDO", COOLANT_CORE_CIRCULATION_PUMP_2_STATUS=4, COOLANT_SEC_CIRCULATION_PUMP_2_STATUS=4)
 
     def press(self, control, state):
         """A mod request, as the game behaved in run 2."""
         s, m = self.s, self.mods
-        if control == "START_OPERATIONS":
-            if not self.screen: return {"outcome": "refused", "detail": "the tablet's communications screen is not open"}
+        if control == "PLAYER/tablet":
+            if self.tablet == (state == "on"): return {"outcome": "refused", "detail": "the tablet is already " + state}
+            self.tablet, self.page = state == "on", False; return {"outcome": "clicked"}
+        elif control == "TABLET/COMUNICACION":
+            if not self.tablet or not self.screen: return {"outcome": "refused", "detail": "no control has this id on the open tablet page"}
+            self.page, self.history = True, False; return {"outcome": "clicked"}
+        elif control == "TABLET/Message_history":
+            if not self.page: return {"outcome": "refused", "detail": "no control has this id on the open tablet page"}
+            self.history = True; return {"outcome": "clicked"}
+        elif control == "LIST":
+            lines = ["09:33", "Communications center"]
+            if self.history and self.requested:
+                lines.append("D: 0 | 09:24\nSENT: Nucleares is preparing to connect to the grid.")
+                if self.clock.t > self.answer_at: lines.append("D: 0 | 09:36\nRECEIVED: " + (self.city or "You are approved to connect at 10:00 hrs. We sent an estimated demand profile."))
+            return {"list": "text", "outcome": "success", "lines": lines}
+        elif control == nuc.ALL_BANKS:
+            if not self.key_works: return {"outcome": "failed", "detail": "made up"}
+            m.add(control)
+        elif control == "START_OPERATIONS":
+            if not self.page: return {"outcome": "refused", "detail": "the tablet's communications screen is not open"}
             assert not self.requested, "sent twice"; self.requested = True
         elif control == "RPM_3":
             assert s["GENERATOR_2_BREAKER"]; self.offset += 1 if state == "raise" else -1
@@ -36,7 +55,7 @@ class Sim:
             m.add(control)
             if control == "PANEL_REFRIGERANTE": s["COOLANT_CORE_CIRCULATION_PUMP_2_STATUS"] = 0
             if control == "PANEL_EVAPORADOR": s["COOLANT_SEC_CIRCULATION_PUMP_2_STATUS"] = 0
-            if not control.startswith(("PANEL", "SUMIN")): assert s["POWER_FROM_EXTERNAL_KW"], "switched on without external power"
+            if not control.startswith(("PANEL", "SUMIN", "KEY/")): assert s["POWER_FROM_EXTERNAL_KW"], "switched on without external power"
             if control == "REF_INICIAR_CIRCULACION_03" and getattr(self, "bad_start", 0): self.early.append(control); self.bad_start = 0
         r = {"outcome": "success"}
         if control.startswith("SUMIN"): r["supply_light"] = "0.5/0.5/0.5" if self.clock.t < getattr(self, "light_at", 0) else "0/1/0"
@@ -45,14 +64,22 @@ class Sim:
     def read(self, names=None):
         self.reads += 1
         if self.down: raise nuc.Down("made-up failure")
-        return dict(self.s)
+        while self.more_bays: self.s[f"CORE_BAY_{self.more_bays + 1}_STATE"] = 2; self.more_bays -= 1
+        out = {k: v for k, v in self.s.items() if k != self.unreadable}
+        if self.only_three: out.update(few)
+        return out
 
     def post(self, name, value):
         assert name in nuc.COMMANDS and self.s["GAME_SIM_SPEED"], (name, value)
         self.posts.append((self.clock.t, name, value)); s = self.s
-        if name == "RODS_ALL_POS_ORDERED": self.want["rods"] = s["RODS_POS_ORDERED"] = float(value)
+        if name == "RODS_ALL_POS_ORDERED":
+            self.want["rods"] = float(value)
+            linked = nuc.ALL_BANKS in self.mods; self.moved_unlinked |= not linked
+            for n in nuc.BANKS_ORDERED[:9 if linked else 1]: s[n] = float(value)
         elif name == "MSCV_2_OPENING_ORDERED": self.want["mscv"] = float(value)
         elif name == "STEAM_TURBINE_2_BYPASS_ORDERED": self.want["bypass"] = float(value)
+        elif name in ("CORE_BAY_2_FUEL_LOADING", "CORE_BAY_3_FUEL_LOADING"):
+            s[name.replace("FUEL_LOADING", "STATE")] = 1; self.bad_load |= s["RODS_POS_ACTUAL"] < 99.8
         elif name == "CORE_BAY_1_FUEL_LOADING": self.fuel_at = self.fuel_at or self.clock.t + 40
         elif name == "CORE_OPERATION_MODE": s[name] = 1
         elif name == "CONDENSER_VACUUM_PUMP_START_STOP": s["CONDENSER_VACUUM_PUMP_ACTIVE"] = True
@@ -71,16 +98,18 @@ class Sim:
         s, w = self.s, self.want
         dt *= s["GAME_SIM_SPEED"]
         def go(name, target, rate): s[name] += max(-rate * dt, min(rate * dt, target - s[name]))
-        go("RODS_POS_ACTUAL", w["rods"], 0.5); go("MSCV_2_OPENING_ACTUAL", w["mscv"], 5); go("STEAM_TURBINE_2_BYPASS_ACTUAL", w["bypass"], 5)
+        for o, a in zip(nuc.BANKS_ORDERED, nuc.BANKS_ACTUAL): go(a, s[o], 0.5)
+        s["RODS_POS_ACTUAL"] = sum(s[a] for a in nuc.BANKS_ACTUAL) / 9
+        go("MSCV_2_OPENING_ACTUAL", w["mscv"], 5); go("STEAM_TURBINE_2_BYPASS_ACTUAL", w["bypass"], 5)
         pump = s["COOLANT_CORE_CIRCULATION_PUMP_2_ORDERED_SPEED"] if "REF_INICIAR_CIRCULACION_03" in self.mods and not self.early else 0
         go("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", pump, 1)
         go("COOLANT_SEC_CIRCULATION_PUMP_2_SPEED", s["COOLANT_SEC_CIRCULATION_PUMP_2_ORDERED_SPEED"] if "CON_INICIAR_CIRCULACION_03" in self.mods else 0, 1)
         if "PRE_CALENTADORES" in self.mods: go("PRESSURIZER_PRESSURE", 158, 1.5); go("PRESSURIZER_TEMPERATURE", 349, 3)
         if self.fuel_at and self.clock.t >= self.fuel_at: s["CORE_BAY_1_STATE"] = 1
         T = s["CORE_TEMP"]
-        if s["CORE_BAY_1_STATE"] == 1 and s["RODS_POS_ACTUAL"] < 97:
+        if s["CORE_BAY_1_STATE"] == 1 and s["RODS_POS_ACTUAL"] < self.starts_at:
             s["CORE_STATE"] = 1
-            T += dt * self.hot * 0.32 * (97 - s["RODS_POS_ACTUAL"]) * (1 - T / 335)
+            T += dt * self.hot * 0.32 * (self.starts_at - s["RODS_POS_ACTUAL"]) * (1 - T / 335)
         elif T > 20: T -= 0.3 * dt
         s["CORE_TEMP"] = T; s["CORE_PRESSURE"] = max(1, s["PRESSURIZER_PRESSURE"])
         steam = max(1, (max(0, T - 30) / 100) ** 4); s["COOLANT_SEC_2_PRESSURE"] = steam
@@ -129,9 +158,10 @@ def run(minutes, event=None, guard_until=1e9, hot=1.0, approved=0, **setup):
         sim = Sim(clock); sim.hot = hot; sim.folder = folder
         for k, v in setup.items(): setattr(sim, k, v)
         if approved is not None: (folder / drive.CLOSE_FILE).write_text(str(approved))
+        sim.mod = lambda control, state, timeout: sim.press(control, state)  # the guard's own request
         guard.time = type("T", (), {"time": staticmethod(lambda: clock.t)})
         g, dr = guard.Guard(sim, glog, folder), drive.Driver(sim, log, folder, mod_call=SimCall, wall=lambda: clock.t)
-        sim.min_rods = 100; sim.volumes = []; sim.max_rise = 0
+        sim.min_rods = 100; sim.volumes = []; sim.max_rise = 0; sim.max_temp = 0
         for i in range(int(minutes * 60)):
             clock.t = float(i)
             sim.s["TIME_STAMP"] = 546 + i / 10
@@ -139,8 +169,9 @@ def run(minutes, event=None, guard_until=1e9, hot=1.0, approved=0, **setup):
             if event: event(i, sim)
             if i % 3 == 0 and i < guard_until: g.poll()
             dr.tick(1)
-            sim.min_rods = min(sim.min_rods, sim.s["RODS_POS_ACTUAL"]); sim.volumes.append(sim.s["COOLANT_SEC_2_LIQUID_VOLUME"])
+            sim.max_temp = max(sim.max_temp, sim.s["CORE_TEMP"]); sim.min_rods = min(sim.min_rods, sim.s["RODS_POS_ACTUAL"]); sim.volumes.append(sim.s["COOLANT_SEC_2_LIQUID_VOLUME"])
         sim.tripped = (folder / guard.TRIP).exists()
+        sim.close_file = (folder / drive.CLOSE_FILE).read_text() if (folder / drive.CLOSE_FILE).exists() else None
         guard.time = time
         return sim, dr, log, glog
 
@@ -198,24 +229,114 @@ sim, dr, log, glog = run(45, bad_start=1)
 check("core pump does not turn: switched off and on once, then on the grid", log.kinds().count("core_pump_off_and_on") == 1 and "ON_GRID" in log.kinds())
 
 # 5d. approval and the tablet
-sim, dr, log, glog = run(45, approved=None)
-check("no approval file: everything but the breaker", "ON_GRID" not in log.kinds() and "waiting_for_approval_file" in log.kinds() and sim.s["STEAM_TURBINE_2_RPM"] == 3061)
+sim, dr, log, glog = run(45, approved=None, answer_at=1e9)
+check("no answer from the city: everything but the breaker", "ON_GRID" not in log.kinds() and "waiting_for_approval_file" in log.kinds() and sim.s["STEAM_TURBINE_2_RPM"] == 3061)
 sim, dr, log, glog = run(50, approved=546 + 240)
 check("approved later: closes only then", sim.closed_at is not None and sim.closed_at >= 2400, sim.closed_at)
 def screen(i, s): s.screen = i > 200
 sim, dr, log, glog = run(45, screen)
-check("tablet closed at first: asks for a hand, retries, and the rest carries on", "START_OPERATIONS_NEEDS_A_HAND" in log.kinds() and sim.requested and "ON_GRID" in log.kinds())
+check("communications page missing at first: retries, and the rest carries on", "START_OPERATIONS_FAILED" in log.kinds() and sim.requested and not sim.tablet and "ON_GRID" in log.kinds())
 sim, dr, log, glog = run(45, offset=6)
 check("speed too high: lowers it to 3061", "ON_GRID" in log.kinds() and dr.trims == 5, dr.trims)
 
+sim, dr, log, glog = run(45, approved=None)
+check("city's answer read from the tablet: 600, then on the grid", sim.close_file == "600" and "ON_GRID" in log.kinds() and not sim.tablet, sim.closed_at)
+sim, dr, log, glog = run(30, approved=None, city="Your request is being studied.")
+check("unclear answer: waits, writes nothing", sim.close_file is None and "ON_GRID" not in log.kinds() and "no_clear_answer_from_the_city_yet" in log.kinds())
+ASK = "D: 0 | 09:24\nSENT: Nucleares is preparing to connect to the grid."; OK = "RECEIVED: You are approved to connect at {} hrs. We sent an estimated demand profile."
+got = [drive.approved_time(x) for x in ([ASK, "D: 0 | 09:25\nRECEIVED: We received your request to connect. Standby.", "D: 0 | 09:36\n" + OK.format("10:00")], [ASK, "D: 0 | 09:36\n" + OK.format("25:00")],
+       [ASK], [], None, ["D: 0 | 09:36\n" + OK.format("10:00")], [ASK, "D: 0 | 09:36\n" + OK.format("10:00"), "D: 0 | 09:40\nRECEIVED: Your approval is cancelled."], [ASK, "D: 0 | 23:50\n" + OK.format("00:10")],
+       ["D: 2 | 09:24\nSENT: Nucleares is preparing to connect to the grid.", "D: 2 | 09:36\n" + OK.format("10:05")], ["D: 0 | 09:36\n" + OK.format("10:00"), "D: 1 | 09:24\nSENT: Nucleares is preparing to connect to the grid."])]
+check("approved time: only what is beyond doubt", got == [600, None, None, None, None, None, None, None, 3485, None], got)
+
+# 5e. rod banks
+sim, dr, log, glog = run(45)
+check("all-banks key is switched on before anything moves the rods", not sim.moved_unlinked and dr.key_on and "ON_GRID" in log.kinds() and "rod_banks_linked" in log.kinds())
+sim, dr, log, glog = run(20, key_works=False)
+check("key does not work: rods and fuel are not touched", not any(n in ("RODS_ALL_POS_ORDERED", "CORE_BAY_1_FUEL_LOADING") for _, n, _ in sim.posts) and "waiting_for_all_rod_banks" in log.kinds() and "STUCK_mod_switch" in log.kinds())
+sim, dr, log, glog = run(20, unreadable=nuc.BANKS_ACTUAL[4])
+check("a bank that can't be read: rods and fuel are not touched", not any(n in ("RODS_ALL_POS_ORDERED", "CORE_BAY_1_FUEL_LOADING") for _, n, _ in sim.posts))
+few = dict(RODS_QUANTITY=24, **{n: None for n in nuc.BANKS_ACTUAL[3:]})
+check("three banks: the other six are not waited for, but a missing third is", nuc.banks({**Sim(Clock()).s, **few}) == [100.0] * 3 and nuc.banks({**Sim(Clock()).s, **few, nuc.BANKS_ACTUAL[2]: None}) is None and nuc.banks({**Sim(Clock()).s, **few, "RODS_QUANTITY": None}) is None)
+sim, dr, log, glog = run(45, only_three=True)
+check("three banks: reaches the grid", "ON_GRID" in log.kinds() and not sim.moved_unlinked)
+sim, dr, log, glog = run(60, only_three=True, more_bays=2, hot=3.0)
+check("three fuel blocks: all loaded once, with the rods in, before the core starts", sorted(n for _, n, _ in sim.posts if "FUEL" in n) == [f"CORE_BAY_{i}_FUEL_LOADING" for i in (1, 2, 3)] and not sim.bad_load and [d["bays"] for k, d in log.rows if k == "fuel_in"] == [[1, 2, 3]] and "ON_GRID" in log.kinds())
+check("three fuel blocks: finer steps, never past 94, core never above 335", sim.min_rods >= 93.9 and sim.max_temp < 335 and not sim.tripped, (round(sim.min_rods, 2), round(sim.max_temp)))
+def jam(i, s): s.s[nuc.BANKS_ACTUAL[4]] = 100.0
+sim, dr, log, glog = run(20, jam)
+check("a bank that stays behind: no fuel", not any(n == "CORE_BAY_1_FUEL_LOADING" for _, n, _ in sim.posts) and "STUCK_rods_do_not_reach_98" in log.kinds())
+sim, dr, log, glog = run(45, starts_at=94.2)
+check("a core that starts later: steps out until it does", [d["at"] for k, d in log.rows if k == "core_started"] == [94.0] and sim.min_rods >= 89.9 and "ON_GRID" in log.kinds(), (dr.base, round(sim.min_rods, 1)))
+sim, dr, log, glog = run(20, starts_at=80.0)
+check("a core that never starts: stops at 90", 89.9 <= sim.min_rods <= 90.1 and "STUCK_core_state" in log.kinds() and not sim.tripped, sim.min_rods)
+
+# 5f. the plant it was built for
+loops = lambda *full: json.dumps({f"Loop_{i}": {"Primary_Pump": True, "Secondary_Pump": True, "Steam_Generator": i + 1 in full, "Turbine": i + 1 in full} for i in range(3)})
+check("plant check: loop 3 only passes; three loops, Advanced and unreadable do not", drive.other_plant({"GAME_DIFFICULTY": 1, "INSTALLED_LOOPS_JSON": loops(3)}) == []
+      and [len(drive.other_plant(x)) for x in ({"GAME_DIFFICULTY": 1, "INSTALLED_LOOPS_JSON": loops(1, 2, 3)}, {"GAME_DIFFICULTY": 2, "INSTALLED_LOOPS_JSON": loops(1, 2, 3)}, {}, {"GAME_DIFFICULTY": 1, "INSTALLED_LOOPS_JSON": "x"})] == [1, 2, 2, 1])
+
+# 5g. guard: banks and loops 1 and 2
+class Bench:
+    """A guard on a hot plant at rods 93, polled by hand."""
+    def __init__(self, d, **s):
+        self.sim, self.log, self.trip = Sim(Clock()), Quiet(), pathlib.Path(d) / guard.TRIP
+        self.sim.mod = lambda c, st, t: self.sim.press(c, st)
+        self.sim.s.update({"CORE_TEMP": 300.0, "RODS_POS_ACTUAL": 93.0, "COOLANT_CORE_CIRCULATION_PUMP_2_SPEED": 50.0, **{n: 93.0 for n in nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL}, **s})
+        self.g = guard.Guard(self.sim, self.log, pathlib.Path(d))
+    def poll(self, n):
+        for _ in range(n):
+            self.g.poll()
+            if self.g.linking: self.g.linking.join()
+        return self.trip.exists()
+def bench(polls, **s):
+    with tempfile.TemporaryDirectory() as d: b = Bench(d, **s); return b.poll(polls), b
+P = "COOLANT_CORE_CIRCULATION_PUMP_0_"; S = "COOLANT_SEC_CIRCULATION_PUMP_0_"
+tripped, b = bench(30, CORE_TEMP=371.0)
+check("guard: banks not linked: switches the key on, and all nine go in", tripped and nuc.ALL_BANKS in b.sim.mods and all(b.sim.s[n] == 100 for n in nuc.BANKS_ORDERED) and "GUARD_BANKS_DO_NOT_FOLLOW" in b.log.kinds())
+low = {**{n: 100.0 for n in nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL}, "RODS_POS_ACTUAL": 99.9, nuc.BANKS_ACTUAL[5]: 93.0}
+check("guard: one bank still out counts as out", guard.problem({**b.sim.s, **low, "RODS_POS_ORDERED": 100.0, "CORE_TEMP": 371.0}) is not None)
+check("guard: loops 1 and 2 not in use are ignored", not bench(300, COOLANT_SEC_0_LIQUID_VOLUME=0.0)[0])
+check("guard: loop 1 low on water, in use", bench(3, **{S + "ORDERED_SPEED": 10.0, S + "SPEED": 10.0, P + "ORDERED_SPEED": 50.0, P + "SPEED": 50.0, "COOLANT_SEC_0_LIQUID_VOLUME": 21900.0})[0])
+check("guard: loop 1 on the grid without a core pump", not bench(200, GENERATOR_0_BREAKER=False, COOLANT_SEC_0_LIQUID_VOLUME=39000.0)[0] and bench(243, GENERATOR_0_BREAKER=False, COOLANT_SEC_0_LIQUID_VOLUME=39000.0)[0])
+check("guard: secondary pump of loop 1 stopped", bench(45, **{S + "ORDERED_SPEED": 10.0, P + "ORDERED_SPEED": 50.0, P + "SPEED": 50.0, "COOLANT_SEC_0_LIQUID_VOLUME": 39000.0})[0])
+with tempfile.TemporaryDirectory() as d:
+    b = Bench(d, **{P + "ORDERED_SPEED": 50.0, "COOLANT_SEC_0_LIQUID_VOLUME": 39000.0}); early = b.poll(100); b.sim.s[P + "SPEED"] = 50.0; early |= b.poll(5); b.sim.s[P + "SPEED"] = 30.0
+    check("guard: core pump of loop 1 may start up, and trips once it has run and fails", not early and b.poll(3))
+
+# 5h. starting the webserver
+class Tablet:
+    def __init__(self, title="Webserver", ours=True, already=False): self.title, self.ours, self.on, self.asked = title, ours, already, []
+    def read(self, names):
+        if not self.on: raise nuc.Down("off")
+        return {"GAME_SIM_SPEED": 1}
+    def mod(self, control, state, timeout):
+        self.asked.append(control)
+        if control == "DIALOG/accept": self.on = True
+        return {"outcome": "clicked", "open": True, "opened_by_request": self.ours, "Titulo": self.title, "Input": ""}
+def web(**k): t = Tablet(**k); return web_start.main(t, Quiet(), wait=lambda x: None), t.asked
+check("webserver: started through the tablet, and the tablet is closed", web()[0] and web()[1][-1] == "PLAYER/tablet" and web_start.START in web()[1])
+check("webserver: another window is not accepted, and nothing is pressed if it runs", not web(title="Delete game")[0] and "DIALOG/accept" not in web(title="Delete game")[1] + web(ours=False)[1] and web(already=True) == (True, []))
+
 # 6. two bad readings are not enough, three are; failed reads between them do not reset the count
 with tempfile.TemporaryDirectory() as d:
-    sim = Sim(Clock()); g = guard.Guard(sim, Quiet(), pathlib.Path(d)); sim.s.update(RODS_POS_ORDERED=93.0, RODS_POS_ACTUAL=93.0, COOLANT_CORE_CIRCULATION_PUMP_2_SPEED=50.0, CORE_TEMP=371.0)
+    sim = Sim(Clock()); g = guard.Guard(sim, Quiet(), pathlib.Path(d)); sim.mods.add(nuc.ALL_BANKS); sim.s.update({n: 93.0 for n in nuc.BANKS_ORDERED}, RODS_POS_ACTUAL=93.0, COOLANT_CORE_CIRCULATION_PUMP_2_SPEED=50.0, CORE_TEMP=371.0)
     g.poll(); g.poll(); two = (pathlib.Path(d) / guard.TRIP).exists(); sim.down = True; g.poll(); sim.down = False; g.poll()
     check("guard trips on the third bad reading", not two and (pathlib.Path(d) / guard.TRIP).exists() and sim.want["rods"] == 100)
     for key, bad in (("CORE_PRESSURE", 216), ("CORE_INTEGRITY", 99.9), ("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", 39), ("COOLANT_SEC_2_LIQUID_VOLUME", 21900), ("CORE_TEMP", 371)):
         good = {**sim.s, "CORE_TEMP": 300.0, "RODS_POS_ACTUAL": 93.0, "RODS_POS_ORDERED": 93.0}
         check(f"  limit on {key}", guard.problem(good) is None and guard.problem({**good, key: bad}) is not None)
+
+# 6b. a stopped secondary pump trips it too, but not before the pump had time to start
+with tempfile.TemporaryDirectory() as d:
+    sim = Sim(Clock()); g = guard.Guard(sim, Quiet(), pathlib.Path(d)); trip = pathlib.Path(d) / guard.TRIP
+    pump = "COOLANT_SEC_CIRCULATION_PUMP_2_"
+    sim.s.update({"RODS_POS_ORDERED": 93.0, "RODS_POS_ACTUAL": 93.0, "COOLANT_CORE_CIRCULATION_PUMP_2_SPEED": 50.0, "CORE_TEMP": 300.0, pump + "ORDERED_SPEED": 8.0, pump + "SPEED": 0.0})
+    for _ in range(guard.PUMP_POLLS - 1): g.poll()
+    sim.s[pump + "SPEED"] = 8.0; g.poll(); sim.s[pump + "SPEED"] = 0.0
+    for _ in range(guard.PUMP_POLLS + 1): g.poll()
+    early = trip.exists(); g.poll()
+    check("guard trips on a stopped secondary pump, after 10 seconds", not early and trip.exists() and sim.want["rods"] == 100)
 
 # 7. the real webserver and mod code, against a fake server and folder
 class H(http.server.BaseHTTPRequestHandler):
@@ -243,7 +364,14 @@ with tempfile.TemporaryDirectory() as d:
         (d / "results" / "x.json").write_text(json.dumps({"control": c, "requested": st, "outcome": "success"}))
     threading.Thread(target=answer, daemon=True).start()
     check("mod: request and result", p.mod("BREAKER_3", "close", 5)["outcome"] == "success")
+    def listing():
+        while not (d / "request.txt").exists(): time.sleep(0.02)
+        (d / "request.txt").unlink(); (d / "results" / "y.json").write_text(json.dumps({"list": "text", "outcome": "success", "lines": ["a"]}))
+    threading.Thread(target=listing, daemon=True).start()
+    check("mod: a list", p.mod("LIST", "text", 5).get("lines") == ["a"])
     check("mod: an unanswered request is withdrawn", p.mod("BREAKER_3", "close", 0.4)["outcome"] == "no_answer" and not (d / "request.txt").exists())
+nuc.PORT, auto = srv.server_port, nuc.Plant(Quiet(), live=True); auto.base = None
+check("http: finds the address by itself", auto.read(["CORE_TEMP"]) == {"CORE_TEMP": 1.5} and auto.host == "127.0.0.1")
 srv.shutdown()
 try: nuc.Plant(Quiet(), base=base, timeout=1).read(["CORE_TEMP"]); check("http: server gone", False)
 except nuc.Down: check("http: server gone is reported as a failed read", True)
