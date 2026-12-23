@@ -25,6 +25,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `drive.py` | Takes loop 3 from cold to the grid |
 | `power.py` | Holds the running plant and raises output |
 | `stop-when-paused.py` | Stops the driver and guard when the game closes or is paused |
+| `control.py` | Client for ControlSwitch, for AI players and by hand |
 | `compare_scans.py` | Shows what changed between two ControlExplorer scans |
 | `test_offline.py`, `test_power.py` | Offline tests against a made-up plant |
 | `run-2-notes.md` | Timeline and every command of the fast startup |
@@ -78,7 +79,24 @@ These named controls have extra checks and should be used instead of the general
 
 **Refused on purpose:** saving, loading, multiplayer and difficulty; parts of a resistor bank that is still connected, because touching one kills the player; fuses and electrical panel boxes, whose state can't be read safely yet; and keypads with a decimal digit. The `Blocked` setting refuses more ids, for example for a benchmark run.
 
-**Reaching it from another computer:** the server listens on this PC only until `Address` in the settings file is changed. The token travels unencrypted, so use it only on a network you trust.
+**Reaching it from another computer:** the server listens on this PC only until `Address` in the settings file is changed, for example to `127.0.0.1, <this PC's address on a trusted network>`. The token travels unencrypted, so use it only on a network you trust.
+
+[`control.py`](control.py) sends requests from Python or the command line, on this PC or another one.
+
+### Fitting a resistor block
+
+The bank must read disconnected (`_isConectado` false) before every press on a slot.
+
+1. From the control room: `KEY/RESISTOR_01 off`
+2. `GO/ITEM/<block> near`, then `ITEM/<block> press`: it goes into the backpack
+3. `GO/PARTSLOT/<slot> near`, then `HATCH/<bank door> press`
+4. `PLAYER/backpack on`, `BACKPACK/<block> press`, `BACKPACK/Take_in_hand press`
+5. `PARTSLOT/<slot> press`
+6. Walk away, close the door by hand (the mod can't yet), then `KEY/RESISTOR_01 on`
+
+### Moving the crane
+
+`PLAYER/tablet on`, `TABLET/TAREAS_OPERATIVAS press`, `TABLET/Operate_crane_remotely press`, `TABLET/Turn_on press`, then for example `TABLET/Up press`. One press runs a whole movement, not a small step.
 
 ControlExplorer works with files in `BepInEx\ControlExplorer`: `request.txt` holds a regular expression matched against object paths and component names, and the result is a `scan-001.tsv` file. A scan can make the game hitch.
 
@@ -103,11 +121,11 @@ In the game, on V 2.2.26.229:
 
 | Works | Not working or not proven yet |
 |---|---|
-| Starting the webserver from the tablet, with its confirmation window | Fitting a resistor block |
-| Key switches, push buttons, selectors, doors, the elevator, a dial | Keypads and the crane |
-| Opening and closing the tablet, and all its allowed pages | Hand valves and transformer levers: their state doesn't read reliably |
-| Walking up to 160 m, through doors and between floors | Opening the backpack by request, and game speed |
-| Picking up items | Fuses, panel boxes and filler caps: refused for now |
+| Starting the webserver from the tablet, with its confirmation window | Keypads: the last version types the number but stood too far away for Enter |
+| Key switches, push buttons, selectors, doors, the elevator, a dial | The buttons on the crane's hanging remote: use the tablet |
+| Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
+| Walking up to 160 m, through doors and between floors | Walking from the resistor bank back to the control room, and closing the bank's door |
+| Picking up items, fitting resistor blocks, the crane from the tablet, game speed | Fuses, panel boxes and filler caps: refused for now |
 | Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
 
 | Script | In the game | Offline only |

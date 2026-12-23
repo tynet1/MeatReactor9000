@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.14.0";
+        internal const string Version = "0.15.0";
         private ControlServer server;
 
         private void Awake()
@@ -56,7 +56,7 @@ namespace ControlSwitch
         private void StartServer()
         {
             bool enabled = Config.Bind("Server", "Enabled", true, "Take requests over HTTP as well as from request.txt.").Value;
-            string address = Config.Bind("Server", "Address", "127.0.0.1", "127.0.0.1 is this PC only. Use this PC's own address on the network you trust, or * for every network.").Value.Trim();
+            string address = Config.Bind("Server", "Address", "127.0.0.1", "127.0.0.1 is this PC only. Add this PC's own address on a network you trust, after a comma, to be reachable there.").Value.Trim();
             int port = Config.Bind("Server", "Port", 8787, "").Value;
             var token = Config.Bind("Server", "Token", "", "Callers send this in an X-Token header. Leave it empty to have one made. Keep it secret.");
             string blocked = Config.Bind("Controls", "Blocked", "", "Refuse ids that contain any of these, separated by commas. For example: loan, Emergency_shutdown").Value;
@@ -66,9 +66,9 @@ namespace ControlSwitch
             {
                 if (token.Value.Trim().Length == 0) token.Value = ControlServer.NewToken(); // BepInEx saves it
                 server = new ControlServer(address, port, token.Value.Trim(), Version, delegate (string line) { Logger.LogWarning(line); });
-                server.Start();
+                int count = server.Start();
                 Runner.Server = server;
-                Logger.LogInfo("Server: listening on " + address + ":" + port);
+                Logger.LogInfo("Server: listening on " + count + " address(es), port " + port);
             }
             catch (Exception e) { Logger.LogError("Server: not started: " + e.GetType().Name + ": " + e.Message); }
         }

@@ -44,14 +44,14 @@ namespace ControlSwitch
         private const int MaxBody = 2000;
         private const int MaxQueue = 20;
 
-        private readonly HttpListener listener = new HttpListener();
+        private readonly List<HttpListener> listeners = new List<HttpListener>(); // one per address, so that one that is missing doesn't stop the others
         private readonly Queue<PendingRequest> queue = new Queue<PendingRequest>();
         private readonly byte[] token;
         private readonly string version;
         private readonly Action<string> log;
         private readonly int pickUpMs, finishMs;
 
-        public ControlServer(string address, int port, string token, string version, Action<string> log, int pickUpMs = 5000, int finishMs = 200000)
+        public ControlServer(string addresses, int port, string token, string version, Action<string> log, int pickUpMs = 5000, int finishMs = 200000)
         {
             if (string.IsNullOrEmpty(token) || token.Length < 16) throw new ArgumentException("the token must have at least 16 characters");
             this.token = Encoding.UTF8.GetBytes(token);
@@ -59,7 +59,13 @@ namespace ControlSwitch
             this.log = log;
             this.pickUpMs = pickUpMs;
             this.finishMs = finishMs;
-            listener.Prefixes.Add("http://" + address + ":" + port + "/");
+            foreach (string address in addresses.Split(','))
+            {
+                if (address.Trim().Length == 0) continue;
+                var listener = new HttpListener();
+                listener.Prefixes.Add("http://" + address.Trim() + ":" + port + "/");
+                listeners.Add(listener);
+            }
         }
 
         public static string NewToken()
@@ -71,15 +77,24 @@ namespace ControlSwitch
             return sb.ToString();
         }
 
-        public void Start()
+        // Returns how many addresses it listens on.
+        public int Start()
         {
-            listener.Start();
-            new Thread(Listen) { IsBackground = true, Name = "ControlSwitch server" }.Start();
+            int started = 0;
+            foreach (HttpListener one in listeners)
+            {
+                HttpListener listener = one;
+                try { listener.Start(); }
+                catch (Exception e) { log("Server: cannot listen on address " + (listeners.IndexOf(one) + 1) + " in the settings: " + e.Message); continue; }
+                started++;
+                new Thread(delegate () { Listen(listener); }) { IsBackground = true, Name = "ControlSwitch server" }.Start();
+            }
+            return started;
         }
 
         public void Stop()
         {
-            try { listener.Close(); } catch (ObjectDisposedException) { }
+            foreach (HttpListener listener in listeners) try { listener.Close(); } catch (ObjectDisposedException) { }
         }
 
         // Called on the game's thread. Null when there is nothing to do.
@@ -107,7 +122,7 @@ namespace ControlSwitch
             }
         }
 
-        private void Listen()
+        private void Listen(HttpListener listener)
         {
             while (listener.IsListening)
             {
