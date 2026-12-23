@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.7.1";
+        internal const string Version = "0.8.0";
         private ControlServer server;
 
         private void Awake()
@@ -59,6 +59,8 @@ namespace ControlSwitch
             string address = Config.Bind("Server", "Address", "127.0.0.1", "127.0.0.1 is this PC only. Use this PC's own address on the network you trust, or * for every network.").Value.Trim();
             int port = Config.Bind("Server", "Port", 8787, "").Value;
             var token = Config.Bind("Server", "Token", "", "Callers send this in an X-Token header. Leave it empty to have one made. Keep it secret.");
+            string blocked = Config.Bind("Controls", "Blocked", "", "Refuse ids that contain any of these, separated by commas. For example: loan, Emergency_shutdown").Value;
+            Runner.Blocked = Array.ConvertAll(blocked.Split(','), part => part.Trim());
             if (!enabled) return;
             try
             {
@@ -144,6 +146,9 @@ namespace ControlSwitch
             public PendingRequest Caller; // null for a request file
             public bool IsBreaker, IsRequest, IsLever, IsTrim, IsGeneral, IsPress;
             public float SpeedBefore;
+            public readonly Queue<Step> Steps = new Queue<Step>(); // for the general ids
+            public float NextStep;
+            public int DialogBefore;
             public int Changes;
             public float Start, LastChange;
 
@@ -240,7 +245,7 @@ namespace ControlSwitch
             if (a.Control == "LIST")
             {
                 string list = ListJson(a.Wanted);
-                if (list == null) return "the list must be controls or tablet";
+                if (list == null) return "the list must be controls, tablet or dialog";
                 Deliver(a, list, DateTime.UtcNow);
                 return null;
             }
@@ -258,23 +263,25 @@ namespace ControlSwitch
             a.IsClose = a.IsBreaker && a.Wanted == "close";
 
             string typeName = a.IsRequest ? UiButton : a.IsLever ? "InterruptorPalanca" : a.IsBreaker || a.IsTrim ? "PulsadorBoton" : "InterruptorTecla";
+            string problem;
+            MethodInfo click = null;
             MonoBehaviour button = null;
-            string problem = null;
             if (a.IsGeneral)
             {
-                problem = FindGeneral(a, out typeName);
+                problem = FindGeneral(a);
                 if (problem != null) return problem;
                 button = a.Button;
             }
-            MethodInfo click;
-            if (!clicks.TryGetValue(typeName, out click)) return "no usable click method on " + typeName;
-
-            if (!a.IsGeneral) problem = a.IsRequest ? FindRequest(a, out button) : a.IsLever ? FindLever(a, sector, out button)
-                : a.IsBreaker ? FindGeneratorButton(a, turbine, a.Wanted == "open" ? "SYNC_BREAKER_ABRIR" : "SYNC_BREAKER_CERRAR", out button)
-                : a.IsTrim ? FindGeneratorButton(a, turbine, a.Wanted == "raise" ? "SYNC_RAIZE_RPM" : "SYNC_LOWER_RPM", out button)
-                : FindSwitch(a, out button);
-            if (problem != null) return problem;
-            if (button.GetType() != click.DeclaringType) return "the control is not the type that was checked at startup";
+            else
+            {
+                if (!clicks.TryGetValue(typeName, out click)) return "no usable click method on " + typeName;
+                problem = a.IsRequest ? FindRequest(a, out button) : a.IsLever ? FindLever(a, sector, out button)
+                    : a.IsBreaker ? FindGeneratorButton(a, turbine, a.Wanted == "open" ? "SYNC_BREAKER_ABRIR" : "SYNC_BREAKER_CERRAR", out button)
+                    : a.IsTrim ? FindGeneratorButton(a, turbine, a.Wanted == "raise" ? "SYNC_RAIZE_RPM" : "SYNC_LOWER_RPM", out button)
+                    : FindSwitch(a, out button);
+                if (problem != null) return problem;
+                if (button.GetType() != click.DeclaringType) return "the control is not the type that was checked at startup";
+            }
 
             a.Before = a.After = ReadState(a);
             if (a.IsRequest && a.Before != "none") return "a request was already sent, or the state is not known: " + a.Before;
@@ -285,7 +292,7 @@ namespace ControlSwitch
                 if (float.IsNaN(a.SpeedBefore)) return "cannot read the turbine speed";
                 if (a.Wanted == "raise" && a.SpeedBefore > TrimRaiseLimit) return "the speed is " + a.Before + ", above " + Num(TrimRaiseLimit);
             }
-            if (a.Before == a.Wanted)
+            if (a.Before == a.Wanted && !a.IsPress)
             {
                 Finish(a, "no_change", "already " + a.Before);
                 return null;
@@ -306,6 +313,8 @@ namespace ControlSwitch
                 return null;
             }
             attempt = a;
+            MonoBehaviour dialog = OpenDialog();
+            a.DialogBefore = dialog == null ? 0 : dialog.GetInstanceID();
             Click(a, now);
             return null;
         }
@@ -314,8 +323,23 @@ namespace ControlSwitch
         private void Click(Attempt a, float now)
         {
             a.Start = a.LastChange = now;
-            Log.LogInfo("Trying " + a.Request + ": now " + a.Before + ", timeScale " + Num(Time.timeScale) + ". Calling " + a.Click + " once");
-            try { a.Click.Invoke(a.Button, null); }
+            Log.LogInfo("Trying " + a.Request + ": now " + a.Before + ", timeScale " + Num(Time.timeScale) + ". " + (a.IsGeneral ? "Steps: " + a.Steps.Count : "Calling " + a.Click + " once"));
+            Call(a, now);
+        }
+
+        private void Call(Attempt a, float now)
+        {
+            try
+            {
+                if (!a.IsGeneral) a.Click.Invoke(a.Button, null);
+                else
+                {
+                    Step step = a.Steps.Dequeue();
+                    a.NextStep = now + StepSeconds;
+                    a.Start = now;
+                    step.Method.Invoke(step.On, step.Args);
+                }
+            }
             catch (TargetInvocationException e)
             {
                 attempt = null;
@@ -506,11 +530,27 @@ namespace ControlSwitch
                 return;
             }
 
+            if (a.Steps.Count > 0)
+            {
+                if (now < a.NextStep) return;
+                if (a.Steps.Peek().On == null || !a.Steps.Peek().On.isActiveAndEnabled)
+                {
+                    attempt = null;
+                    a.After = ReadState(a);
+                    Finish(a, "failed", "the control went away with " + a.Steps.Count + " steps left");
+                    return;
+                }
+                Call(a, now);
+                return; // the state is judged after the last step
+            }
             if (a.IsPress && now - a.Start >= PressWatchSeconds)
             {
                 attempt = null;
                 a.After = ReadState(a);
-                Finish(a, "clicked", "read the plant to see what it did");
+                MonoBehaviour dialog = OpenDialog();
+                bool opened = dialog != null && dialog.GetInstanceID() != a.DialogBefore;
+                if (opened) modDialog = dialog.GetInstanceID();
+                Finish(a, "clicked", opened ? "a confirmation window opened: see LIST dialog" : "read the plant to see what it did");
                 return;
             }
             string state = ReadState(a);
@@ -521,7 +561,7 @@ namespace ControlSwitch
                 a.LastChange = now;
                 Log.LogInfo(Num(now - a.Start) + " s: now " + state);
             }
-            bool ok = a.IsRequest ? state == "pending" || state == "approved" : a.IsTrim ? TrimMoved(a) : state == a.Wanted && a.Changes == 1;
+            bool ok = a.IsRequest ? state == "pending" || state == "approved" : a.IsTrim ? TrimMoved(a) : state == a.Wanted && (a.Changes == 1 || a.IsGeneral);
             if (a.IsTrim && ok) a.LastChange = a.Start - HoldSeconds; // the next press need not wait
             if (a.IsClose && (ok || a.AfterClose.Count > 0)) // closed at least once: record for 10 seconds, whatever happens
             {
@@ -544,7 +584,7 @@ namespace ControlSwitch
 
         private static string ReadState(Attempt a)
         {
-            if (a.IsGeneral) return GeneralState(a.Holder, a.State);
+            if (a.IsGeneral) return a.Control.StartsWith("DIALOG/", StringComparison.Ordinal) ? (OpenDialog() == null ? "closed" : "open") : GeneralState(a.Holder, a.State);
             if (a.IsTrim) return Num(TurbineNumber(a.Holder, "_lastRPM"));
             if (a.IsRequest) return RequestState(a.Holder);
             bool v = (bool)a.State.GetValue(a.Holder);
@@ -777,7 +817,13 @@ namespace ControlSwitch
                 foreach (MemberInfo m in type.GetMembers(Declared))
                 {
                     if (!(m is FieldInfo) && !(m is MethodBase)) continue;
-                    try { sb.Append("  ").Append(m.MemberType).Append(": ").Append(m).Append('\n'); }
+                    try
+                    {
+                        sb.Append("  ").Append(m.MemberType).Append(": ").Append(m);
+                        var method = m as MethodBase;
+                        if (method != null) foreach (ParameterInfo q in method.GetParameters()) sb.Append(" | ").Append(q.Name);
+                        sb.Append('\n');
+                    }
                     catch (Exception e) { sb.Append("  ").Append(m.Name).Append(" (").Append(e.GetType().Name).Append(")\n"); }
                 }
             }
@@ -793,6 +839,35 @@ namespace ControlSwitch
         public static string Tidy(string text)
         {
             return string.Join(" ", (text ?? "").Split(null as char[], StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        // Without <b>, <color=...> and other formatting tags.
+        public static string NoTags(string text)
+        {
+            var sb = new StringBuilder();
+            string s = text ?? "";
+            for (int i = 0; i < s.Length; i++)
+            {
+                int end = s[i] == '<' && i + 1 < s.Length && (char.IsLetter(s[i + 1]) || s[i + 1] == '/' || s[i + 1] == '#') ? s.IndexOf('>', i) : -1;
+                if (end > 0) i = end; else sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+
+        // What a card is called, without the live values around it: its first bold text, otherwise its first line with text.
+        public static string Title(string raw)
+        {
+            string s = raw ?? "";
+            int start = s.IndexOf("<b>", StringComparison.OrdinalIgnoreCase);
+            int end = start < 0 ? -1 : s.IndexOf("</b>", start, StringComparison.OrdinalIgnoreCase);
+            string title = end > start ? Tidy(NoTags(s.Substring(start + 3, end - start - 3))) : "";
+            if (title.Length > 0) return title;
+            foreach (string line in s.Split('\n', '\r'))
+            {
+                title = Tidy(NoTags(line));
+                if (title.Length > 0) return title;
+            }
+            return "";
         }
 
         // The same without spaces, so that it can be part of an id.
