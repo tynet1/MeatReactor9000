@@ -22,6 +22,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `build.ps1` | Builds both plugins |
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
+| `web_start.py`, `city_answer.py` | Start the webserver, and read the approved time, through the tablet |
 | `drive.py` | Takes loop 3 from cold to the grid |
 | `power.py` | Brings the running plant to a chosen output and holds it |
 | `stop-when-paused.py` | Stops the driver and guard when the game closes or is paused |
@@ -119,7 +120,7 @@ Python 3 only, no packages (3.12 was used). Keep the files in one folder on the 
 
 Nothing is sent to the game without `--live`. For a startup from a new game:
 
-1. Run `py -3.12 drive.py`. It lists what differs from the earlier startup.
+1. Run `py -3.12 web_start.py --live` to start the webserver, then `py -3.12 drive.py`. It lists what differs from the earlier startup.
 2. Start `py -3.12 guard.py --live` in its own window and leave it running.
 3. Run `py -3.12 drive.py --live`.
 4. To let it close the generator breaker, create a file named `close-not-before` after the driver has started. It holds the earliest `TIME_STAMP` (plant time in minutes) at which it may close; `0` allows it at any time.
@@ -134,11 +135,11 @@ In the game, on V 2.2.26.229:
 
 | Works | Not working or not proven yet |
 |---|---|
-| Starting the webserver from the tablet, with its confirmation window | The fuel keypad, which picks the bay |
+| Starting the webserver from the tablet, with its confirmation window | |
 | Key switches, push buttons, selectors, doors, the elevator, a dial | The buttons on the crane's hanging remote: use the tablet |
 | Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
 | Walking between the control room and the resistor bank, and opening and closing its door | |
-| Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed, swapping the fuel | Fuses, panel boxes and filler caps: refused for now |
+| Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed, swapping the fuel, the fuel keypad | Fuses, panel boxes and filler caps: refused for now |
 | Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
 
 | Script | In the game | Offline only |

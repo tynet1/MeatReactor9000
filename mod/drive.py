@@ -2,12 +2,14 @@
 
     py -3.12 drive.py             only compares the plant with the last startup; sends nothing
     py -3.12 drive.py --live      runs the startup (guard.py --live must already be running)
+    --any-plant                   also on a plant it was not built for: another difficulty, or other loops complete
+    --start-rods 93               where to look first for the rod position at which the core starts (96)
 
 Everything runs side by side in tick(), once a second; each part looks at the readings and decides for itself.
 A file called stop makes it stop sending commands. The guard is separate and carries on.
 Times are plant time: they stand still while the game is paused and run faster when it does.
 """
-import collections, sys, threading, time
+import collections, json, re, sys, threading, time
 import guard, nuc
 from nuc import is_true, num
 
@@ -29,6 +31,54 @@ def differences(r):
     return out
 
 
+PLANT = ["GAME_DIFFICULTY", "INSTALLED_LOOPS_JSON"] + [f"CORE_BAY_{i}_STATE" for i in range(1, 10)]
+ADVANCED = 2  # GAME_DIFFICULTY of a game whose tablet checklist said ADVANCED: other core physics
+COMPLETE = [3]  # the loops that were complete in the plant this was built for
+
+
+def complete_loops(x):
+    loops = x.get("INSTALLED_LOOPS_JSON")
+    loops = loops if isinstance(loops, dict) else json.loads(loops)
+    return [i + 1 for i in range(3) if all(is_true(v) for v in loops[f"Loop_{i}"].values())]
+
+
+def other_plant(x):
+    """Why this is not the plant the startup was built for."""
+    out, level = [], num(x.get("GAME_DIFFICULTY"))
+    if level is None:
+        out.append("the difficulty can't be read")
+    elif level >= ADVANCED:
+        out.append(f"GAME_DIFFICULTY is {level:g}: Advanced has other core physics")
+    try:
+        loops = complete_loops(x)
+        if loops != COMPLETE:
+            out.append(f"complete loops are {loops}, built for {COMPLETE}")
+    except (TypeError, ValueError, KeyError, AttributeError):
+        out.append("the installed loops can't be read")
+    return out
+
+
+def approved_time(lines):
+    """The approved plant time in minutes since day 0, from the tablet's message history. None unless it is beyond doubt."""
+    messages = []
+    for line in lines or []:
+        m = re.match(r"D: (\d+) \| (\d{1,2}):(\d{2})\s+(SENT|RECEIVED): (.*)", line, re.S)
+        if m:
+            day, hour, minute = (int(g) for g in m.groups()[:3])
+            messages.append((day * 1440 + hour * 60 + minute, day, m.group(4), m.group(5)))
+    if not messages:
+        return None
+    latest = [m for m in messages if m[0] == max(m[0] for m in messages)]
+    asked = [m[0] for m in messages if m[2] == "SENT" and "preparing to connect" in m[3]]
+    if len(latest) != 1 or latest[0][2] != "RECEIVED" or not asked or max(asked) > latest[0][0]:
+        return None
+    found = re.findall(r"approved to connect at (\d{1,2}):(\d{2}) hrs", latest[0][3])
+    if len(found) != 1 or int(found[0][0]) > 23 or int(found[0][1]) > 59:
+        return None
+    limit = latest[0][1] * 1440 + int(found[0][0]) * 60 + int(found[0][1])
+    return limit if limit >= latest[0][0] else None  # past midnight: not seen yet, so a person decides
+
+
 def clamp(v, low, high):
     return max(low, min(high, v))
 
@@ -38,6 +88,8 @@ EXTERNAL, GREEN = "SUMINISTRO_EXTERNO_EN_DISTRIBUCION", "0/1/0"
 CORE_PUMP, SEC_PUMP = "REF_INICIAR_CIRCULACION_03", "CON_INICIAR_CIRCULACION_03"
 CLOSE_FILE = "close-not-before"
 ASK_CITY = [("PLAYER/tablet", "on"), ("TABLET/COMUNICACION", "press"), ("START_OPERATIONS", "request"), ("PLAYER/tablet", "off")]
+READ_CITY = [("PLAYER/tablet", "on"), ("TABLET/COMUNICACION", "press"), ("TABLET/Message_history", "press"), ("LIST", "text"), ("PLAYER/tablet", "off"),
+             ("PLAYER/tablet", "off")]  # from an inner page the first one may leave it open
 
 
 class Governor:
@@ -81,9 +133,13 @@ class Driver:
         self.temps = collections.deque(maxlen=12)
         self.rpms = collections.deque(maxlen=10)
         self.powered, self.supply, self.supply_since, self.no_power = False, "off", 0.0, False
-        self.switches = [(p, "on") for p in PANELS] + [(EXTERNAL, "on"), ("PRESURIZADOR_TERMOSTATO", "on"), ("PRE_CALENTADORES", "on"),
+        self.switches = [(nuc.ALL_BANKS, "on")] + [(p, "on") for p in PANELS] + [(EXTERNAL, "on"), ("PRESURIZADOR_TERMOSTATO", "on"), ("PRE_CALENTADORES", "on"),
                                                        (CORE_PUMP, "on"), (SEC_PUMP, "on")]
-        self.requested, self.request_call, self.next_request, self.request_step = False, None, 0.0, 0
+        self.requested, self.request_call, self.next_request, self.request_step, self.steps = False, None, 0.0, 0, ASK_CITY
+        self.key_on, self.banks_ok = False, False
+        # Where the search for the start point begins, and the running position, 3 further out than the start point: see do_rods.
+        self.start_at = float(sys.argv[sys.argv.index("--start-rods") + 1]) if "--start-rods" in sys.argv else 96.0
+        self.base = 93.0
         self.core_pump_on, self.cycled = None, False
         self.trim_call, self.trims, self.next_trim = None, 0, 0.0
         self.switch_tries, self.call = 0, None
@@ -127,8 +183,22 @@ class Driver:
         """Never touches the rods once the guard has tripped."""
         if (self.folder / guard.TRIP).exists():
             return False
-        read = "RODS_POS_ORDERED" if self.v("RODS_POS_ORDERED") is not None else "RODS_POS_ACTUAL"  # blank in a new game
-        return self.order("RODS_ALL_POS_ORDERED", pos, self.near(read, pos, 0.05))
+        each = nuc.banks(self.r, nuc.BANKS_ORDERED)
+        return self.order("RODS_ALL_POS_ORDERED", pos, each is not None and all(abs(x - pos) <= 0.05 for x in each))
+
+    def banks_ready(self):
+        """Nothing moves the rods before the all-banks key is on and all nine banks read the same."""
+        if not self.banks_ok and self.key_on:
+            each = [nuc.banks(self.r, n) for n in (nuc.BANKS_ORDERED, nuc.BANKS_ACTUAL)]
+            self.banks_ok = None not in each and all(max(x) - min(x) <= 0.1 for x in each)
+            if self.banks_ok:
+                self.log.write("rod_banks_linked", positions=each[1])
+        return self.banks_ok
+
+    def furthest(self, pos):
+        """The actual position of the bank that is furthest from pos."""
+        each = nuc.banks(self.r)
+        return max(each, key=lambda x: abs(x - pos)) if each else None
 
     def rise(self):
         """Core temperature change in C per second over the last few seconds, or None."""
@@ -171,10 +241,12 @@ class Driver:
         return bool(self.call or self.request_call or self.trim_call or self.close_call)
 
     def do_request(self):
-        """Opens the tablet, presses Start operations and closes the tablet; never holds up anything else."""
-        if self.request_call and self.request_call.result is not None:
+        """On the tablet: presses Start operations, then reads the city's answer until it gives a time. Never holds up anything else."""
+        if self.request_call:
+            if self.request_call.result is None:
+                return
             result, self.request_call = self.request_call.result, None
-            detail, control = str(result.get("detail")), ASK_CITY[self.request_step][0]
+            detail, control = str(result.get("detail")), self.steps[self.request_step][0]
             self.request_step += 1
             self.next_request = self.now + 2  # the page needs a moment to appear
             if control == "START_OPERATIONS":
@@ -183,12 +255,24 @@ class Driver:
                     self.log.write("start_operations_sent", detail=detail)
                 else:
                     self.tell("START_OPERATIONS_FAILED", detail=detail)
+            elif control == "LIST":
+                limit = approved_time(result.get("lines"))
+                if limit is None:
+                    self.tell("no_clear_answer_from_the_city_yet", lines=result.get("lines"))
+                elif not (self.folder / CLOSE_FILE).exists():
+                    (self.folder / CLOSE_FILE).write_text(str(limit))
+                    self.log.write("approval_read", plant_minutes=limit)
             elif result.get("outcome") not in ("success", "clicked") and "already" not in detail:
                 self.tell("TABLET_STEP_FAILED", control=control, detail=detail)
-            if self.request_step == len(ASK_CITY) and not self.requested:
-                self.request_step, self.next_request = 0, self.now + 30
-        elif self.request_step < len(ASK_CITY) and not self.busy() and self.now >= self.next_request:
-            self.request_call = self.mod_call(self.plant, *ASK_CITY[self.request_step])
+            if self.request_step == len(self.steps):
+                self.request_step, self.next_request = 0, self.now + (30 if not self.requested or self.steps is READ_CITY else 100)
+                self.steps = READ_CITY if self.requested else ASK_CITY
+        elif self.busy() or self.now < self.next_request:
+            return
+        elif self.steps is READ_CITY and self.request_step == 0 and (self.folder / CLOSE_FILE).exists():
+            return  # the time is known
+        else:
+            self.request_call = self.mod_call(self.plant, *self.steps[self.request_step])
 
     def do_switches(self):
         """The mod switches, one at a time: panel levers, external power, and the rest once that has arrived."""
@@ -207,6 +291,8 @@ class Driver:
                 self.switches.pop(0)
                 if name == EXTERNAL:
                     self.supply, self.supply_since = "light", self.now
+                if name == nuc.ALL_BANKS:
+                    self.key_on = True
                 if name == CORE_PUMP:
                     self.core_pump_on = self.now
             elif self.switch_tries >= 3:
@@ -272,11 +358,15 @@ class Driver:
         except (OSError, ValueError):
             alive = 1e9
         waited, step = self.now - self.rods_since, self.rods
-        ordered, actual = self.v("RODS_POS_ORDERED"), self.v("RODS_POS_ACTUAL")
+        least = guard.rods(self.r)
         if alive > 15:
             self.tell("GUARD_NOT_RUNNING")
-            if ordered is not None and ordered < 100 or actual is not None and actual < 99.9:
+            if least is not None and least < 99.9:
                 self.set_rods(100)
+            return
+        if not self.banks_ready():
+            self.tell("waiting_for_all_rod_banks", key_on=self.key_on, positions=nuc.banks(self.r))
+            self.rods_since = self.now
             return
         pump, press, ptemp = self.v("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED"), self.v("PRESSURIZER_PRESSURE"), self.v("PRESSURIZER_TEMPERATURE")
         temp, core_press, rise = self.v("CORE_TEMP"), self.v("CORE_PRESSURE"), self.rise()
@@ -286,12 +376,14 @@ class Driver:
                 self.tell("waiting_for_core_pump", speed=pump, temp=temp)
                 self.rods_since = self.now
                 return
-            if self.set_rods(98) and actual is not None and actual <= 98.2:
+            actual = self.furthest(98)
+            if self.set_rods(98) and actual is not None and abs(actual - 98) <= 0.2:
                 (self.folder / guard.TEST).write_text("practice")
                 self.go_rods("test-in")
             elif waited > 60:
-                self.tell("STUCK_rods_do_not_reach_98", actual=actual)
+                self.tell("STUCK_rods_do_not_reach_98", positions=nuc.banks(self.r))
         elif step == "test-in":
+            actual = self.furthest(100)
             if not (self.folder / guard.TEST).exists() and actual is not None and actual >= 99.8:
                 self.log.write("guard_test_passed", seconds=round(waited, 1))
                 self.go_rods("fuel")
@@ -308,42 +400,50 @@ class Driver:
             else:
                 self.tell("waiting_for_pressurizer", pump=pump, pressure=press, temperature=ptemp)
         elif step == "96":
-            if self.set_rods(96) and self.v("CORE_STATE") == 1:
-                self.go_rods("93")
+            actual = self.furthest(self.start_at)
+            there = self.set_rods(self.start_at) and actual is not None and abs(actual - self.start_at) < 0.1
+            if there and self.v("CORE_STATE") == 1:
+                self.base = max(self.start_at - 3, float(self.rods_max_out))  # 93 for a core that starts at 96
+                self.log.write("core_started", at=self.start_at, base=self.base)
+                self.go_rods(f"{self.base:g}")
+            elif there and waited > 15 and self.start_at > self.rods_max_out and rise is not None and rise < 1:
+                self.start_at -= 0.5  # not every core starts at 96
+                self.rods_since = self.now
+                self.log.write("rods_out_to_start_core", to=self.start_at)
             elif waited > 60:
                 self.tell("STUCK_core_state", core_state=self.r.get("CORE_STATE"), rods=actual)
         else:
-            self.withdraw(float(step), waited, actual, temp, core_press, rise)
+            self.withdraw(float(step), waited, self.furthest(float(step)), temp, core_press, rise)
 
     def withdraw(self, pos, waited, actual, temp, core_press, rise):
-        """At 93 or further out: one step further after 20 calm seconds, and back when a limit is near."""
+        """At the base position or further out: one step further after 20 calm seconds, and back when a limit is near."""
         reason = ("temperature" if temp is not None and temp >= 270 else
                   "pressure" if core_press is not None and core_press > 180 else
                   "rise" if rise is not None and rise > 2 else None)
-        if reason and pos < 93:
+        if reason and pos < self.base:
             self.log.write("rods_back_to_93", reason=reason, temp=temp, pressure=core_press, rise=rise)
             self.retreated = True
-            self.go_rods("93")
-            self.set_rods(93)
+            self.go_rods(f"{self.base:g}")
+            self.set_rods(self.base)
             return
-        if reason in ("pressure", "rise") and pos == 93 and waited > 20:  # 93 is still too much
+        if reason in ("pressure", "rise") and pos == self.base and waited > 20:  # still too much
             self.log.write("rods_in_to_95", reason=reason, temp=temp, pressure=core_press, rise=rise)
             self.retreated = True
-            self.go_rods("95")
-            self.set_rods(95)
+            self.go_rods(f"{self.base + 2:g}")
+            self.set_rods(self.base + 2)
             return
         if not self.set_rods(pos) or actual is None or abs(actual - pos) > 0.1:
             self.rods_since = self.now  # the wait starts when the rods get there
             return
         volume = self.v("COOLANT_SEC_2_LIQUID_VOLUME")
-        if pos == 95:
+        if pos == self.base + 2:
             if waited > 60 and rise is not None and rise < 1 and core_press is not None and core_press < 170:
-                self.go_rods("93")
+                self.go_rods(f"{self.base:g}")
             return
         calm = (not self.retreated and waited >= 20 and rise is not None and rise < 1.5 and temp is not None and temp < 240
                 and core_press is not None and core_press < 175 and volume is not None and volume > 33000 and self.fed)
         if calm and pos > self.rods_max_out:
-            self.go_rods(f"{pos - 1:g}")
+            self.go_rods(f"{max(pos - 1, self.rods_max_out):g}")
 
     def do_feedwater(self):
         """45 early, because the first water takes minutes to arrive; then inlet follows outlet, trimmed by level."""
@@ -489,11 +589,18 @@ def main():
     log.write("start", live=live, **r, quiet=True)
     for d in differences(r) or ["no differences from the last startup"]:
         print("  " + d)
+    x = plant.read(PLANT)
+    log.write("plant", **x)
+    other = other_plant(x)
+    for d in other:
+        print("  NOT THE PLANT THIS WAS BUILT FOR: " + d)
     missing = [n for n in nuc.NAMES if n not in r]
     if missing:
         print("  not readable:", ", ".join(missing))
     if not live:
         return
+    if other and "--any-plant" not in sys.argv:
+        sys.exit("Nothing sent. Add --any-plant to run it here all the same.")
     for name in ("stop", guard.TRIP, guard.TEST, CLOSE_FILE):
         if (nuc.ROOT / name).exists():
             sys.exit(f"{name} is left over from before: look at it, then remove it")

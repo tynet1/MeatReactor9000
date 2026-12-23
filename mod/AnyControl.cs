@@ -736,7 +736,7 @@ namespace ControlSwitch
                 }
             lines.Sort((x, y) => Mathf.Round(x.Key.y * 1000f) != Mathf.Round(y.Key.y * 1000f) ? y.Key.y.CompareTo(x.Key.y) : x.Key.x.CompareTo(y.Key.x));
             var sb = new StringBuilder("{\"list\":\"text\",\"outcome\":\"success\",\"count\":" + lines.Count + ",\"lines\":[");
-            for (int i = 0; i < lines.Count && i < 400; i++) sb.Append(i == 0 ? "\n" : ",\n").Append(Json(lines[i].Value.Length > 1000 ? lines[i].Value.Substring(0, 1000) : lines[i].Value));
+            for (int i = 0; i < lines.Count && i < 400; i++) sb.Append(i == 0 ? "\n" : ",\n").Append(Json(lines[i].Value.Length > 8000 ? lines[i].Value.Substring(0, 8000) : lines[i].Value));
             return sb.Append("\n]}\n").ToString();
         }
 

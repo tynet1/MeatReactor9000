@@ -34,7 +34,7 @@ namespace ControlSwitch
     [BepInPlugin("local.controlswitch", "ControlSwitch", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        internal const string Version = "0.18.0";
+        internal const string Version = "0.18.1";
         private ControlServer server;
 
         private void Awake()
