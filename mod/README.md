@@ -23,7 +23,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
 | `drive.py` | Takes loop 3 from cold to the grid |
-| `power.py` | Holds the running plant and raises output |
+| `power.py` | Brings the running plant to a chosen output and holds it |
 | `stop-when-paused.py` | Stops the driver and guard when the game closes or is paused |
 | `control.py` | Client for ControlSwitch, for AI players and by hand |
 | `compare_scans.py` | Shows what changed between two ControlExplorer scans |
@@ -81,7 +81,7 @@ These named controls have extra checks and should be used instead of the general
 
 **Reaching it from another computer:** the server listens on this PC only until `Address` in the settings file is changed, for example to `127.0.0.1, <this PC's address on a trusted network>`. The token travels unencrypted, so use it only on a network you trust.
 
-[`control.py`](control.py) sends requests from Python or the command line, on this PC or another one.
+[`control.py`](control.py) sends requests from Python or the command line, on this PC or another one. Another computer has reached it over Tailscale.
 
 ### Fitting a resistor block
 
@@ -113,7 +113,7 @@ Nothing is sent to the game without `--live`. For a startup from a new game:
 
 A file named `stop` makes the driver send nothing more; the guard carries on. Remove leftover `stop`, `guard-tripped`, `guard-test` and `close-not-before` files before the next startup.
 
-`power.py --live` takes over from `drive.py`, so don't run both. It also needs the guard.
+`power.py 40 --live` takes over from `drive.py`, so don't run both. It also needs the guard.
 
 ## What has been tested
 
@@ -121,17 +121,17 @@ In the game, on V 2.2.26.229:
 
 | Works | Not working or not proven yet |
 |---|---|
-| Starting the webserver from the tablet, with its confirmation window | Keypads: the last version types the number but stood too far away for Enter |
+| Starting the webserver from the tablet, with its confirmation window | The fuel keypad and loading fuel |
 | Key switches, push buttons, selectors, doors, the elevator, a dial | The buttons on the crane's hanging remote: use the tablet |
 | Opening and closing the tablet and backpack, and all allowed tablet pages | Hand valves and transformer levers: their state doesn't read reliably |
-| Walking up to 160 m, through doors and between floors | Walking from the resistor bank back to the control room, and closing the bank's door |
-| Picking up items, fitting resistor blocks, the crane from the tablet, game speed | Fuses, panel boxes and filler caps: refused for now |
+| Walking between the control room and the resistor bank | Closing the bank's door |
+| Picking up items, fitting resistor blocks, the camera keypad (read it back: 1 of 7 entries didn't take), the crane from the tablet, game speed | Fuses, panel boxes and filler caps: refused for now |
 | Breaker 3, core pumps 1 and 3, secondary pump 3, pressurizer heating, external power (earlier versions) | Breakers 1 and 2, panel power levers, RPM, Start Operations |
 
 | Script | In the game | Offline only |
 |---|---|---|
 | `drive.py` | An earlier version did one startup, 21 min 4 s to the grid, with some steps by hand | The current order of steps |
-| `power.py` | Holding a steady plant | Climbing with a working resistor bank, and its bank limits |
+| `power.py` | Its forerunner went from 24 to 40 MW in 20 minutes and held it for 30 | This tidied version, and its limits |
 | `guard.py` | Ran alongside, never had to act | Its limits |
 
 Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
