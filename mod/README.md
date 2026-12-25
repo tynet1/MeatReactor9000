@@ -165,7 +165,7 @@ In the game, on V 2.2.26.229:
 |---|---|---|
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
-| ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file | How trends and errors are handled. Not confirmed: that typing never moves the player, as the game has Unity's newer input system |
+| ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
 Run the offline tests from this folder with `python test_offline.py`, `python test_power.py` and `python test_chat.py`. The repository's `pytest` run doesn't include them.
