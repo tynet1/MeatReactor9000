@@ -19,7 +19,9 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `Walking.cs` | Part of ControlSwitch: walks the player to a control or item |
 | `ControlServer.cs` | Part of ControlSwitch: the same requests over HTTP |
 | `ControlExplorer.cs` | Plugin. Read-only: writes the fields of live objects to a file |
-| `build.ps1` | Builds both plugins |
+| `ClaudeChat.cs`, `ChatMailbox.cs` | Plugin. A window in the game for chatting with Claude |
+| `chat_helper.py`, `start-chat.cmd` | Carries the chat to Claude, with the plant's readings |
+| `build.ps1` | Builds the plugins |
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
 | `web_start.py`, `city_answer.py` | Start the webserver, and read the approved time, through the tablet |
@@ -28,7 +30,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `stop-when-paused.py` | Stops the driver and guard when the game closes or is paused |
 | `control.py` | Client for ControlSwitch, for AI players and by hand |
 | `compare_scans.py` | Shows what changed between two ControlExplorer scans |
-| `test_offline.py`, `test_power.py` | Offline tests against a made-up plant |
+| `test_offline.py`, `test_power.py`, `test_chat.py` | Offline tests against a made-up plant |
 | `run-2-notes.md` | Timeline and every command of the fast startup |
 
 ## Install and undo
@@ -36,7 +38,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 1. Close the game and back up your saves.
 2. Install BepInEx 5 for 64-bit Mono games (5.4.23.5 was used) in the game folder.
 3. Build with `.\build.ps1 -Csc <path to csc.exe>`. The script's header says where to get the compiler.
-4. Copy the two DLLs into `BepInEx\plugins` and start the game.
+4. Copy the DLLs into `BepInEx\plugins` and start the game.
 
 If Windows blocks a file, remove it. Don't turn protection off for this.
 
@@ -114,6 +116,20 @@ Done once, in a session that wasn't saved. Bay 1 was already selected on the fue
 
 ControlExplorer works with files in `BepInEx\ControlExplorer`: `request.txt` holds a regular expression matched against object paths and component names, and the result is a `scan-001.tsv` file. A scan can make the game hitch.
 
+## Chatting with Claude in the game
+
+**Not tried in the game yet.** `ClaudeChat.dll` works on its own, with or without ControlSwitch.
+
+1. On the game's PC, install [Claude Code](https://code.claude.com/docs/en/setup), run `claude` once and sign in with your Claude plan.
+2. Install `ClaudeChat.dll` as above. Keep `chat_helper.py`, `nuc.py` and `start-chat.cmd` together in one folder.
+3. Start the game and its webserver, then double-click `start-chat.cmd` and leave it open.
+4. Press **F8** in the game, type, and press Enter. F8 closes the window. An answer that comes while it is closed shows for 20 seconds. `/new` starts over.
+
+- **It only advises.** The helper reads the webserver and refuses to send commands, Claude runs without tools, and the plugin only shows the answer as text.
+- **What Claude gets:** the last 12 questions with their answers, the current readings and how the main ones moved over the last ten minutes.
+- **Cost:** chats [count toward the plan's usage limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). API keys in the environment are not passed on. `CHAT_MODEL` (default `opus`) and `CHAT_EFFORT` (default `low`) change the model.
+- **Settings:** the key, the text size and how long answers show are in `BepInEx\config\local.claudechat.cfg`.
+
 ## Using the scripts
 
 Python 3 only, no packages (3.12 was used). Keep the files in one folder on the game's PC, with the game open and its webserver started. Set `NUCLEARES_DIR` if the game isn't in Steam's standard folder, and `NUCLEARES_URL` if its webserver isn't on port 8785.
@@ -148,8 +164,9 @@ In the game, on V 2.2.26.229:
 |---|---|---|
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
+| ClaudeChat and `chat_helper.py` | Nothing yet | The files between them, reading and trends, and errors. Not the window, typing without moving the player, or a real answer from Claude |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
-Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
+Run the offline tests from this folder with `python test_offline.py`, `python test_power.py` and `python test_chat.py`. The repository's `pytest` run doesn't include them.
 
 Results and lessons are in [RESEARCH.md](../RESEARCH.md#controls-the-webserver-is-missing).
