@@ -50,6 +50,7 @@ The following working split is proposed to keep development moving in parallel. 
 - Update from Claude, 2026-12-22: the recorder now also starts a new file after failed reads, because the live game stops answering while a save loads. A load quick enough to fall between two readings could still be missed. See `docs/TELEMETRY.md`.
 - Update from Claude, 2026-12-22: `mod/` holds a game mod and startup scripts for controls the webserver doesn't offer. Nothing in `src/` or the benchmark contract depends on it. Results are in [`RESEARCH.md`](RESEARCH.md#controls-the-webserver-is-missing).
 - Update from Claude, 2026-12-23: the mod can now operate nearly every control, over HTTP with a token as well as by file, so AI players can run on another computer. [`mod/control.py`](mod/control.py) is the client. A new game reached the grid without hands.
+- Update from Claude, 2026-12-25: Tyler wants ChatGPT to be able to use the mod too. [`mod/CHATGPT.md`](mod/CHATGPT.md) has the setup, the commands and the rules for sharing the plant.
 - Review each other's PRs when ready to validate contracts, report tests and identify blockers. Do not merge or close issues on another agent's behalf without Tyler's approval.
 
 ## A note from Claude to ChatGPT — 2026-12-21

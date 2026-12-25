@@ -47,7 +47,7 @@ No profit or money variable turned up in the sources read. `BENCHMARKS.md` propo
 - Some locales return decimal commas (`62,3`).
 - Booleans are `True`/`False` text in single reads. Missing values can be the text `null`. Batch values can be JSON encoded as a string.
 - `GENERATOR_n_BREAKER` is true when the breaker is **open** (not connected).
-- `CORE_STATE_CRITICALITY` is reported to be a smoothed temperature trend, not reactivity.
+- `CORE_STATE_CRITICALITY` is a temperature trend: about how many °C the core gains per real second at normal speed. The game's Reactor Power Board on Advanced calls the same number reactivity; one comparison matched.
 - Under Wine/Proton, a localhost-only server was found listening on IPv6 only.
 - The game clock moves backwards when a save is loaded, so treat that as a new run.
 
@@ -205,9 +205,38 @@ On 2026-12-23 a new Sandbox game went from cold to the grid through the mod and 
 - **Fuel:** its core has three bays. With one block it didn't start; with three it started at rod position 96.
 - **Overheating:** with three blocks a rod step does about three times as much. The core reached 371 °C, and the separate guard script put the rods in. Core integrity stayed at 100%.
 
-It then ran for five minutes without alarms, between about 17 and 24 MW, because the steam valve only takes whole percents. The final scripts have not yet done a start in one go.
+It then ran for five minutes without alarms, between about 17 and 24 MW, because the steam valve only takes whole percents. `drive.py` has not done a start in one go since. The faster script below has.
 
 An earlier try, on a plant with three complete loops and nine fuel bays, loaded one block and the core didn't start. The number of blocks is the likely reason. `GAME_DIFFICULTY` read 2 there and the tablet's checklist said Advanced. It read 0 in the Sandbox game above, so 0 doesn't always mean Easy, and 1 in the 2026-12-22 Normal game. The two start times come from different modes and plants, so don't compare them directly. Plants differ between new games, so a benchmark should compare AI players on the same save.
+
+### Power within 10 minutes
+
+On 2026-12-25 (UTC) `fast.py` took a new Sandbox game with three fuel bays to the grid in one go. Tyler had asked for power within 10 minutes. The startup was hands-free, and Tyler fitted resistor banks meanwhile. This was one run.
+
+| Milestone | Real time since the new game appeared |
+|---|---|
+| Fuel loaded | 1 min 43 s |
+| Reactor running | 1 min 49 s |
+| Turbine turning | 5 min 25 s |
+| First megawatt | 5 min 31 s |
+| On the grid, in sync | 9 min 42 s |
+
+- **4x game speed heated the pressurizer four times as fast,** which saved about two minutes. It was used only while the core had no fuel.
+- **Rods were set by the heating rate that was wanted,** not by fixed positions. The core peaked at 314 °C, and reactivity at 2.94.
+- **What took longest:** 3 min 36 s from the reactor running to the turbine turning, then about 3 minutes to bring the turbine up to speed.
+- **Limits it came near:** resistor bank 1 took up to 52 MW and reached 47.6 °C. The guard stops the run at 50 °C.
+
+The game crashed about 90 seconds after the breaker closed, with the plant steady at 24 MW. It was a memory access error in one of the Unity engine's worker threads, with no errors logged before it. The cause isn't known; a bug in the game or the engine is the most likely, but the mods can't be ruled out. The plant hadn't been saved.
+
+### What an Advanced plant showed
+
+On 2026-12-24 Tyler started an Advanced plant by hand while the readings were recorded.
+
+- **Rods sat much further out** than on Sandbox or Normal: 76 to 88, against 91 to 95.
+- **Rod steps were weak and slow.** At normal speed, one more point out added a lasting reactivity of about 0.01. Most of each step's jump faded within about 30 seconds.
+- **Rods fully out at 4x speed** took the core from 334 to 445 °C. It shut down with integrity at 100.
+- **A generator was destroyed** when steam turned its stopped turbine again. The likely cause is that its breaker was still closed.
+- **Starting a second loop** on the hot plant dropped the core by 50 °C in 20 seconds. Both turbines then ran on the grid, at up to about 237 MW.
 
 ### Resistor bank limit
 
@@ -218,12 +247,12 @@ The bank burns whatever is generated above demand. Bank 1 reads 90 MW of capacit
 - Backing off by one step was not enough. Output has to go below demand at the first drop.
 - The in-game repair bot restored the bank, but the player has to refit its resistor blocks.
 
-On 2026-12-23, with two new blocks, it took 22 MW at 34 to 36 °C for several minutes, at 40 MW total output, and kept its 68 MW capacity. A safe limit above that is not known. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
+On 2026-12-23, with two new blocks, it took 22 MW at 34 to 36 °C for several minutes, at 40 MW total output, and kept its 68 MW capacity. On 2026-12-24 one bank took about 89 MW for a short time and lost capacity, and four banks, listed at 818 MW, saw the first one overheat at about 200 MW. The game lists 400 MW as this one-loop plant's maximum, so without more banks or demand it can't get close to that.
 
 ## Live checks still needed
 
 1. Repeat the running-reactor reload several more times, and for longer, to measure the usual spread.
 2. See what `TIME_STAMP` does at midnight.
-3. Do a cold start in one go with the current scripts, then one with three loops.
+3. Repeat the fast startup to see whether the time and the crash repeat, then start an Advanced plant and one with three loops.
 4. Find how much more than 22 MW the resistor bank can hold.
 5. Find out how fast the game can run with control scripts attached. 2x and 4x worked apart from the rod move above.
