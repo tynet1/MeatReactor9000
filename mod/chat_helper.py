@@ -7,6 +7,9 @@ Chats count toward the plan's usage limits. API keys in the environment are not 
 
 It only reads the plant. Claude gets the recent readings and the chat, has no tools, and its answer is only shown as text.
 
+If there is a file plant-history.md next to this script, Claude gets it with every question: what happened before and how this plant
+behaves. It is read again each time, so it can be edited while this runs. It is about one player's own plant, so git ignores it.
+
 Optional settings: CLAUDE_EXE (path to claude.exe), CHAT_MODEL (default opus), CHAT_EFFORT (default low),
 and NUCLEARES_DIR and NUCLEARES_URL as in nuc.py.
 """
@@ -16,6 +19,7 @@ import nuc
 CHAT_DIR = nuc.GAME_DIR / "BepInEx" / "ClaudeChat"
 ALIVE = "helper-alive"
 ANSWER_SECONDS = 120
+HISTORY = nuc.ROOT / "plant-history.md"
 SAMPLE_SECONDS = 10
 KEEP_SECONDS = 600
 LOOK_BACK = (30, 60, 180, 600)  # how long ago the readings in the trend table were taken
@@ -49,6 +53,11 @@ Each question comes with readings from the game's webserver. Names contain a loo
 - Starting another loop on a hot plant sends in cold water and drops the core temperature quickly.
 - A secondary pump at 0 with a hot core means that the steam generator is drying out.
 Limits differ between plants, so judge by the trend too."""
+HISTORY_INTRO = """
+
+Below are notes from earlier sessions with this player, on this and other plants. Where they differ from the general points above, the notes win. The live readings win over both: a loaded save may be older or newer than the notes. Use what bears on the question, and don't recite the rest.
+
+"""
 
 
 def write(path, text):
@@ -130,18 +139,29 @@ def stop_tree(process):
 class Claude:
     """One Claude Code run per question, without tools, settings, saved sessions or project files."""
 
-    def __init__(self, exe, timeout=ANSWER_SECONDS):
-        self.timeout = timeout
+    def __init__(self, exe, timeout=ANSWER_SECONDS, history=HISTORY):
+        self.timeout, self.history = timeout, history
         self.dir = tempfile.TemporaryDirectory(prefix="nucleares-chat-")  # an empty working folder
-        system = pathlib.Path(self.dir.name) / "system.txt"
-        system.write_text(SYSTEM, encoding="utf-8")
+        self.system = pathlib.Path(self.dir.name) / "system.txt"
         self.command = [exe, "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-                        "--disable-slash-commands", "--no-session-persistence", "--system-prompt-file", str(system),
+                        "--disable-slash-commands", "--no-session-persistence", "--system-prompt-file", str(self.system),
                         "--model", os.environ.get("CHAT_MODEL") or "opus", "--effort", os.environ.get("CHAT_EFFORT") or "low"]
         # A key in the environment would be used, and billed, instead of the plan.
         self.env = {k: v for k, v in os.environ.items() if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
 
+    def notes(self):
+        """The player's history file, or nothing if there is none."""
+        try:
+            return self.history.read_text(encoding="utf-8-sig").strip()  # Notepad may have added a byte order mark
+        except FileNotFoundError:
+            return ""
+        except (OSError, UnicodeDecodeError) as e:
+            print("Problem: answering without the history, it can't be read:", e, flush=True)
+            return ""
+
     def ask(self, prompt):
+        notes = self.notes()
+        self.system.write_text(SYSTEM + (HISTORY_INTRO + notes if notes else ""), encoding="utf-8")
         try:
             process = subprocess.Popen(self.command, cwd=self.dir.name, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
@@ -237,7 +257,9 @@ def main():
     readings = Readings(nuc.Plant(None))  # not live: it refuses to send commands
     every(1, lambda: (CHAT_DIR / ALIVE).write_text(str(time.time())))
     every(SAMPLE_SECONDS, readings.sample)
-    chat = Chat(Claude(exe), readings)
+    claude = Claude(exe)
+    chat = Chat(claude, readings)
+    print("Plant history: " + (f"{len(claude.notes())} characters" if claude.notes() else "none"), flush=True)
     print("Ready. Press F8 in the game to chat. Close this window to stop.", flush=True)
     while True:
         serve_once(CHAT_DIR, chat)

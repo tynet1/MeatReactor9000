@@ -85,6 +85,21 @@ def test_files():
         assert (folder / "answer-6.txt").read_text().startswith("error\n")
 
 
+def test_history():
+    """It is read for every question, so an edit counts at once."""
+    with tempfile.TemporaryDirectory() as d:
+        file = pathlib.Path(d) / "history.md"
+        claude = ch.Claude(sys.executable, history=file)
+        claude.command = [sys.executable, "-c", "import json; print(json.dumps({'result': open('system.txt', encoding='utf-8').read()}))"]
+        assert claude.ask("x") == ch.SYSTEM
+        for text in ("Core likes 317 °C.", "Slot 10 is good."):
+            file.write_text(text, encoding="utf-8-sig")
+            answer = claude.ask("x")
+            assert answer.startswith(ch.SYSTEM) and answer.endswith("\n\n" + text), answer[-200:]
+        file.write_bytes(b"\xff\xfe\xff")
+        assert claude.ask("x") == ch.SYSTEM
+
+
 def test_claude_process():
     """The real process handling, with a script in place of Claude Code."""
     if os.name == "nt": return print("  (skipped on Windows)")

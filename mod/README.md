@@ -127,6 +127,7 @@ ControlExplorer works with files in `BepInEx\ControlExplorer`: `request.txt` hol
 
 - **It only advises.** The helper reads the webserver and refuses to send commands, Claude runs without tools, and the plugin only shows the answer as text.
 - **What Claude gets:** the last 12 questions with their answers, the current readings and how the main ones moved over the last ten minutes.
+- **Its history:** put notes on your plant and what happened before in `plant-history.md`, next to the helper. Claude gets them with every question, and an edit counts from the next one. Git ignores the file.
 - **Cost:** chats [count toward the plan's usage limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). API keys in the environment are not passed on. `CHAT_MODEL` (default `opus`) and `CHAT_EFFORT` (default `low`) change the model.
 - **Settings:** the key, the text size and how long answers show are in `BepInEx\config\local.claudechat.cfg`.
 
