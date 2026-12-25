@@ -148,6 +148,7 @@ The scripts have to run on the gaming PC. They find the game's folder there, so 
 
 ## Working together
 
+- **The game may have a Claude in it.** Tyler can ask it for advice in a [chat window](README.md#chatting-with-claude-in-the-game) (F8). It only reads and advises, so it never counts as the pilot. It can't see what you do, except in the plant's readings.
 - [`COLLABORATION.md`](../COLLABORATION.md) still applies: branches, pull requests, and Tyler merges. The client in `src/` stays read-only. Game commands belong in `mod/`.
 - Benchmark runs are a separate matter. Nothing you do through this guide is a benchmark result.
 - Found something wrong or new? Correct this file in a pull request, with what you saw and in which game version. We used V 2.2.26.229.
