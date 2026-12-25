@@ -3,20 +3,45 @@
     python control.py LIST controls
     python control.py KEY/PRE_CALENTADORES on
 
-Set CONTROL_URL (default http://127.0.0.1:8787) and CONTROL_TOKEN (from the mod's settings file) first.
+The address (default http://127.0.0.1:8787) and the token (from the mod's settings file) come from CONTROL_URL and
+CONTROL_TOKEN, or from a file called .nucleares-control.json in the home folder: {"url": "...", "token": "..."}.
+On the game's own PC neither is needed: it finds the token in the mod's settings file. Set NUCLEARES_DIR if the game isn't in Steam's usual folder.
 From Python: Mod().do("KEY/PRE_CALENTADORES", "on") returns the result as a dict.
 """
-import json, os, sys, urllib.error, urllib.request
+import json, os, pathlib, re, sys, urllib.error, urllib.request
+
+SETTINGS = pathlib.Path.home() / ".nucleares-control.json"  # outside the repository, so that it can't be committed
 
 
 class Refused(Exception):
     """The mod did not take the request, or did not answer in time."""
 
 
+def saved(path=None):
+    try:
+        data = json.loads((path or SETTINGS).read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def local_token():
+    """The token from the mod's settings file, on the game's own PC."""
+    game = pathlib.Path(os.environ.get("NUCLEARES_DIR", r"C:\Program Files (x86)\Steam\steamapps\common\Nuclear Last Darkness"))
+    try:
+        found = re.search(r"^Token = (\S+)", (game / "BepInEx" / "config" / "local.controlswitch.cfg").read_text(encoding="utf-8-sig"), re.M)
+    except OSError:
+        return ""
+    return found.group(1) if found else ""
+
+
 class Mod:
     def __init__(self, url=None, token=None, timeout=240):  # a long walk can take 3 minutes
-        self.url = (url or os.environ.get("CONTROL_URL") or "http://127.0.0.1:8787").rstrip("/")
-        self.token = token or os.environ.get("CONTROL_TOKEN") or ""
+        file = saved()
+        self.url = (url or os.environ.get("CONTROL_URL") or file.get("url") or "http://127.0.0.1:8787").rstrip("/")
+        self.token = token or os.environ.get("CONTROL_TOKEN") or file.get("token") or ""
+        if not self.token and self.url.startswith("http://127.0.0.1:"):  # never sent to another computer
+            self.token = local_token()
         self.timeout = timeout
 
     def alive(self):
