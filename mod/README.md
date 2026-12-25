@@ -24,11 +24,15 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
 | `web_start.py`, `city_answer.py` | Start the webserver, and read the approved time, through the tablet |
 | `drive.py` | Takes loop 3 from cold to the grid |
+| `fast.py`, `fastguard.py` | The fast startup of a new Sandbox game, and its own safety process |
 | `power.py` | Brings the running plant to a chosen output and holds it |
+| `pilot.py` | Reads the plant and sends single commands to the webserver, for AI players and by hand |
+| `CHATGPT.md` | Guide for ChatGPT and other AI players: setup, rules, commands and plant lessons |
 | `stop-when-paused.py` | Stops the driver and guard when the game closes or is paused |
 | `control.py` | Client for ControlSwitch, for AI players and by hand |
 | `compare_scans.py` | Shows what changed between two ControlExplorer scans |
-| `test_offline.py`, `test_power.py` | Offline tests against a made-up plant |
+| `test_*.py` | Offline tests against a made-up plant |
+| `wait_event.py` | Waits for an event in the fast startup's log |
 | `run-2-notes.md` | Timeline and every command of the fast startup |
 
 ## Install and undo
@@ -129,6 +133,18 @@ It refuses a plant it wasn't built for, unless you add `--any-plant`. It was bui
 
 A file named `stop` makes the driver send nothing more; the guard carries on. Remove leftover `stop`, `guard-tripped`, `guard-test` and `close-not-before` files before the next startup.
 
+### Fast startup
+
+For a new **Sandbox** game with only loop 3 complete and fuel in three bays. It refuses anything else, and a loaded save.
+
+1. At the game's main menu, start `py -3.12 fastguard.py --live`, then `py -3.12 fast.py --live` in another window.
+2. Start the new game and leave it alone. The script opens the tablet and starts the webserver by itself.
+3. Back up your saves first, and save to an empty slot once it's on the grid. It never saves.
+
+It runs at 4x only while the core has no fuel, and at 2x while the core is steady and the rods don't move. If the guard trips, the run is over. Before the next one, move `fast-run/guard-tripped` away.
+
+### Holding an output
+
 `power.py 40 --live` takes over from `drive.py`, so don't run both. It also needs the guard.
 
 ## What has been tested
@@ -147,9 +163,11 @@ In the game, on V 2.2.26.229:
 | Script | In the game | Offline only |
 |---|---|---|
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
+| `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
+| `pilot.py` | | Everything |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
-Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`. The repository's `pytest` run doesn't include them.
+Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_fast.py` and `test_pilot.py`. The repository's `pytest` run doesn't include them.
 
 Results and lessons are in [RESEARCH.md](../RESEARCH.md#controls-the-webserver-is-missing).
