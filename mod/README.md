@@ -190,7 +190,7 @@ You set targets, and it moves the controls that govern them. Without a target it
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
 - **At 2x and 4x** it holds everything but can't pull the rods. If the core cools too far, it asks the guard to set 1x.
 
-**The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 20,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
+**The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 15,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
 
 **When it stops:** `autopilot.py stop` sends nothing more and leaves the plant at its last settings. If the autopilot crashes, the guard goes to 1x and keeps watching until you move a control. If the game closes, reading simply fails, and if another save is loaded both end without sending anything. If the guard dies, the autopilot ends. After a trip, delete `autopilot/tripped` before the next run.
 

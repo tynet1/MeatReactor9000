@@ -183,6 +183,9 @@ def balance():
           and min(column(s, 3)) > 29000 and abs(s.tank - 1250) < 200, spread(s, 2400))
     late = [n for t, n, *_ in s.sent if t > 2700]
     check("  and doesn't keep swinging", len(late) < 40, f"{len(late)} orders in the last 15 minutes")
+    def low(s): s.water = [21600.0, 23300.0, 25000.0]
+    s, log = run(3600, setup=low)
+    check("low steam generators: refills them without a shutdown", not s.tripped and not s.pilot.free and min(column(s, 3)) > 20500 and all(29000 < w < 32000 for w in s.water) and abs(s.core - 318) < 4, spread(s, 2400))
     s, log = run(1200, lambda i, s: setattr(s, "xenon", i / 40), speed=4)
     check("a core that cools at 4x: asks for 1x, then pulls rods", ("PLAYER/speed", "NORMAL") in s.mods and s.now[RODS] < 66 and rods_ok(s), spread(s, 600))
     s, log = run(3600, at(0, lambda s: setattr(s, "xenon", 40.0)), worth=5.0)
@@ -266,7 +269,7 @@ def commands():
         check(f"target {name} {value}: {'taken' if good else 'refused'}", ok == good)
     r = Sim(None).read()
     check("a running plant can be taken over", autopilot.not_ready(r) == [], autopilot.not_ready(r))
-    for name, change in (("cold core", {"CORE_TEMP": 100}), ("nothing on the grid", {f"GENERATOR_{i}_BREAKER": True for i in range(3)}), ("a slow turbine", {"STEAM_TURBINE_1_RPM": 2000}), ("paused", {"GAME_SIM_SPEED": 0})):
+    for name, change in (("cold core", {"CORE_TEMP": 100}), ("an almost empty steam generator", {"COOLANT_SEC_1_LIQUID_VOLUME": 19000}), ("nothing on the grid", {f"GENERATOR_{i}_BREAKER": True for i in range(3)}), ("a slow turbine", {"STEAM_TURBINE_1_RPM": 2000}), ("paused", {"GAME_SIM_SPEED": 0})):
         check(f"refuses: {name}", bool(autopilot.not_ready({**r, **change})), autopilot.not_ready({**r, **change}))
 
 

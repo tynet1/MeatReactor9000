@@ -14,7 +14,7 @@ from autopilot import ALIVE, BYPASS, GUARD_ALIVE, LOOPS, OVER, RODS, SLOW, STOP,
 from nuc import num
 
 POLL = 0.5
-CORE_MAX, PRESSURE_MAX, WATER_MIN, RISE_MAX = 370.0, 215.0, 20000.0, 2.0  # C, bar, L, C per second
+CORE_MAX, PRESSURE_MAX, WATER_MIN, RISE_MAX = 370.0, 215.0, 15000.0, 2.0  # C, bar, L, C per second
 RPM_MIN, BANK_CUT, BANK_MAX = 2950.0, 50.0, 60.0  # one bank began to fail at 62 C
 NO_POWER_KW = 1500.0
 SILENT = 15.0

@@ -593,8 +593,8 @@ def not_ready(r):
     for i, x in enumerate(loops):
         if x["on_grid"] and (x["rpm"] or 0) < 2950:
             out.append(f"turbine {i + 1} is at {x['rpm']} rpm with its breaker closed: open the breaker and shut its main steam valve")
-        if x["running"] and (x["water"] or 0) < 25000:
-            out.append(f"steam generator {i + 1} holds {x['water']} L")
+        if x["running"] and (x["water"] or 0) < 20000:
+            out.append(f"steam generator {i + 1} holds {x['water']} L: raise its feed pump until it has 20000")
     return out
 
 
