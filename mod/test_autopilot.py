@@ -111,6 +111,7 @@ def run(seconds, event=None, live=True, pilot=True, setup=None, **kw):
         clock = lambda: s.t
         s.pilot, s.guard = autopilot.Autopilot(s, log, s.folder, live, clock), autoguard.Guard(s, log, s.folder, clock, threads=False)
         s.pilot_on, s.guard_on = pilot, live
+        (s.folder / autopilot.ALIVE).write_text(str(s.t))  # as run() does before it starts the guard
         for i in range(int(seconds)):
             if event: event(i, s)
             for _ in range(2):
@@ -235,6 +236,18 @@ def protection():
     for speed in (1, 4):
         s, log = run(900, spikes, speed=speed)
         check(f"single false temperature readings at {speed}x move no rods", not [1 for x in s.sent if x[1] == RODS] and not s.tripped)
+    def jumpy(i, s): s.over = {autopilot.LOOP["water"].format(2): s.water[2] + 60 * (i % 2), autopilot.LOOP["steam"].format(2): s.steam[2] + 0.35 * (i % 2)}
+    s, log = run(900, jumpy)
+    late = [x for x in s.sent if x[0] > 60 and x[1] != EJECTOR]
+    check("a loop whose readings jump every second is left alone", len(late) < 6, len(late))
+    def half_written(i, s):
+        if i == 300:
+            read = autoguard.written_time
+            autoguard.written_time = lambda path: None
+            s.guard.poll()
+            autoguard.written_time = read
+    s, log = run(400, half_written, speed=4)
+    check("an unfinished alive file isn't a crashed autopilot", not log.said("AUTOPILOT_IS_SILENT") and not s.mods)
     s, log = run(900, setup=lambda s: s.want.update({VALVE.format(i): 22.0 for i in range(3)}))
     check("without a power target it never raises the output", not [1 for x in s.sent if x[1].startswith("MSCV")], round(s.rows[-1][7]))
     s, log = run(900, misread)

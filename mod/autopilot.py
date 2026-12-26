@@ -165,12 +165,21 @@ class Trend:
         """Change per plant second over about the last seconds, or None if they aren't covered yet."""
         if not self.rows:
             return None
-        now, new = self.rows[-1]
-        for t, old in reversed(self.rows):
+        now = self.rows[-1][0]
+        rows = []
+        for t, values in reversed(self.rows):
+            if values.get(key) is not None:
+                rows.append((t, values[key]))
             if now - t >= seconds * 0.9:
-                a, b = old.get(key), new.get(key)
-                return None if None in (a, b) else (b - a) / (now - t)
-        return None
+                break
+        else:
+            return None
+        # The slope through all readings: one loop's water and steam jumped back and forth every second.
+        if len(rows) < 2:
+            return None
+        middle, average = (sum(row[k] for row in rows) / len(rows) for k in (0, 1))
+        spread = sum((t - middle) ** 2 for t, _ in rows)
+        return sum((t - middle) * (v - average) for t, v in rows) / spread if spread else None
 
 
 def read_json(path):
