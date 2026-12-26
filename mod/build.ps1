@@ -1,4 +1,4 @@
-# Builds ControlSwitch.dll, ControlExplorer.dll and ClaudeChat.dll next to this script. Installs nothing.
+# Builds ControlSwitch.dll, ControlExplorer.dll, ClaudeChat.dll and AutopilotPanel.dll next to this script. Installs nothing.
 #
 #   .\build.ps1 -Csc <path to csc.exe> [-GameDir <game folder>]
 #
@@ -20,6 +20,7 @@ $plugins = [ordered]@{
     ControlSwitch   = 'ControlSwitch.cs', 'AnyControl.cs', 'Walking.cs', 'ControlServer.cs'
     ControlExplorer = , 'ControlExplorer.cs'
     ClaudeChat      = 'ClaudeChat.cs', 'ChatMailbox.cs'
+    AutopilotPanel  = 'AutopilotPanel.cs', 'PanelState.cs'
 }
 foreach ($name in $plugins.Keys) {
     $sources = $plugins[$name]

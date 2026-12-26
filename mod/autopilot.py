@@ -26,6 +26,7 @@ from nuc import is_true, num
 
 FOLDER = nuc.ROOT / "autopilot"
 TARGETS, STOP, ALIVE, GUARD_ALIVE, TRIP, SLOW, STATUS, OVER = "targets.json", "stop", "alive", "guard-alive", "tripped", "slow-down", "status.json", "over"
+WATCHING, LAST = "watching", "last"  # for the panel in the game: a sign of life without --live, and how the last run went
 RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800)}
 PER_LOOP = ("steam", "water")
 LOOPS = (0, 1, 2)
@@ -241,6 +242,7 @@ class Autopilot:
         self.core_pumps = None
         self.grid, self.grid_at = None, 0.0
         self.ended = None
+        self.recent = collections.deque(maxlen=6)  # for the panel in the game
 
     # --- helpers
 
@@ -248,9 +250,11 @@ class Autopilot:
         if self.wall() - self.said.get(kind, -1e9) >= every:
             self.said[kind] = self.wall()
             self.log.write(kind, **data)
+            self.recent.append(kind.replace("_", " ").capitalize() + (f": {data['why']}" if "why" in data else ""))
 
     def end(self, why):
         self.ended = why
+        (self.folder / LAST).write_text(why)
         self.log.write("ENDED", why=why, note="the plant keeps its last settings; stay at 1x until you have it")
         return False
 
@@ -284,6 +288,7 @@ class Autopilot:
         self.free[name] = why
         self.controls.pop(name, None)
         self.log.write("YOU_HAVE", control=name, why=why, **data)
+        self.recent.append(f"You have {plain(name)}: {why}")
 
     def check_links(self, r):
         """Dials that are linked at the panel move together: then an order for one loop turns all of them."""
@@ -316,6 +321,7 @@ class Autopilot:
 
     def move(self, c, value, reading, why):
         self.log.write("move" if self.live else "WOULD_MOVE", control=c.name, before=round(c.order, 2), to=value, why=why)
+        self.recent.append(f"{'' if self.live else 'Would set '}{plain(c.name)} {c.order:g} to {value:g}")
         if self.live:
             c.ordered(value, reading, self.wall())
             self.send(c.name, value)
@@ -373,7 +379,9 @@ class Autopilot:
             return self.end("you stopped it")
         if (self.folder / OVER).exists():
             return self.end("the guard ended: " + (self.folder / OVER).read_text())
-        if self.live:
+        if not self.live:
+            (self.folder / WATCHING).write_text(str(t))
+        else:
             (self.folder / ALIVE).write_text(str(t))
             self.guard_seen = written_time(self.folder / GUARD_ALIVE) or self.guard_seen
             if t - self.guard_seen > 15:
@@ -648,14 +656,37 @@ class Autopilot:
             self.done("tank", 60)
 
     def show(self, r, loops, core, tank, speed):
-        if self.wall() - self.said.get("state", -1e9) < 30:
+        if self.wall() - self.said.get("status", -1e9) < 2:
             return
-        self.said["state"] = self.wall()
+        self.said["status"] = self.wall()
         state = {"plant": r.get("TIME"), "speed": speed, "core": round(core, 1), "rods": min(nuc.banks(r) or [-1]), "tank": tank and round(tank),
                  "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"),
                  "loops": {i + 1: {k: x[k] and round(x[k], 1) for k in ("steam", "water", "valve", "bypass", "feed")} for i, x in loops.items() if x["running"]}}
-        self.log.write("state", **state)
-        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, **state})
+        if self.wall() - self.said.get("state", -1e9) >= 30:
+            self.said["state"] = self.wall()
+            self.log.write("state", **state)
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, "recent": list(self.recent), **state})
+
+
+def plain(name):
+    """A control's name in words."""
+    if name in (RODS, EJECTOR):
+        return "rods" if name == RODS else "ejector"
+    kind = "bypass" if "BYPASS" in name else "main valve" if "MSCV" in name else "feed pump"
+    return f"{kind} {int(next(c for c in name if c.isdigit())) + 1}"
+
+
+def set_target(name, value):
+    """Leaves a target for the running autopilot. Raises ValueError with the reason."""
+    name, value = parse_target(name, value)
+    if time.time() - (read_json(FOLDER / STATUS).get("t") or 0) > 60:
+        raise ValueError("the autopilot isn't running")
+    targets = read_json(FOLDER / TARGETS)
+    if "." not in name:
+        targets = {k: v for k, v in targets.items() if k.partition(".")[0] != name}
+    targets[name] = {"value": value, "at": time.time()}
+    write_json(FOLDER / TARGETS, targets)
+    return name, value
 
 
 def not_ready(r):
@@ -681,22 +712,27 @@ def not_ready(r):
     return out
 
 
+def refuse(why):
+    (FOLDER / LAST).write_text(why)
+    sys.exit(why)
+
+
 def run(live):
     FOLDER.mkdir(exist_ok=True)
     log = nuc.Log(FOLDER / f"log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl")
     if live and (FOLDER / TRIP).exists():
-        sys.exit(f"the guard tripped last time: {(FOLDER / TRIP).read_text()}. Look at the plant, delete {FOLDER / TRIP}, then start again")
-    for name in (ALIVE, GUARD_ALIVE):
+        refuse(f"the guard tripped last time: {(FOLDER / TRIP).read_text()}. Look at the plant, delete {FOLDER / TRIP}, then start again")
+    for name in (ALIVE, GUARD_ALIVE, WATCHING):
         if time.time() - (written_time(FOLDER / name) or 0) < 15:
-            sys.exit("an autopilot or its guard is running already: autopilot.py stop, then wait 15 seconds")
+            refuse("an autopilot or its guard is running already: autopilot.py stop, then wait 15 seconds")
     plant = Plant(log, live=live)
     try:
         why = not_ready(plant.read())
     except nuc.Down as e:
-        sys.exit(f"the webserver can't be read: {e}")
+        refuse(f"the webserver can't be read: {e}")
     if why:
-        sys.exit("not taking over: " + "; ".join(why))
-    for name in (STOP, SLOW, OVER, TARGETS):  # targets of an earlier plant don't count
+        refuse("not taking over: " + "; ".join(why))
+    for name in (STOP, SLOW, OVER, LAST, STATUS, TARGETS):  # targets of an earlier plant don't count
         (FOLDER / name).unlink(missing_ok=True)
     if live:
         (FOLDER / ALIVE).write_text(str(time.time()))
@@ -707,7 +743,7 @@ def run(live):
             time.sleep(0.5)
         else:
             (FOLDER / STOP).touch()
-            sys.exit("the guard didn't start; nothing was sent")
+            refuse("the guard didn't start; nothing was sent")
     log.write("autopilot_start", live=live)
     auto = Autopilot(plant, log, FOLDER, live)
     try:
@@ -715,6 +751,7 @@ def run(live):
             time.sleep(1)
     except KeyboardInterrupt:
         auto.end("you stopped it")
+    (FOLDER / WATCHING).unlink(missing_ok=True)
     if auto.ended == "the guard isn't running":
         sys.exit(1)
     (FOLDER / STOP).touch()  # a clean end: the guard goes too. After a crash it stays
@@ -726,16 +763,9 @@ def main(args):
         run("--live" in args)
     elif args[:1] == ["set"] and len(args) == 3:
         try:
-            name, value = parse_target(args[1], args[2])
+            name, value = set_target(args[1], args[2])
         except ValueError as e:
             sys.exit(str(e))
-        if time.time() - (read_json(FOLDER / STATUS).get("t") or 0) > 60:
-            sys.exit("the autopilot isn't running")
-        targets = read_json(FOLDER / TARGETS)
-        if "." not in name:
-            targets = {k: v for k, v in targets.items() if k.partition(".")[0] != name}
-        targets[name] = {"value": value, "at": time.time()}
-        write_json(FOLDER / TARGETS, targets)
         print(f"{name}: {value}")
     elif args == ["targets"]:
         print(json.dumps(read_json(FOLDER / STATUS), indent=1))

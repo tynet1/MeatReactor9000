@@ -21,6 +21,8 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `ControlExplorer.cs` | Plugin. Read-only: writes the fields of live objects to a file |
 | `ClaudeChat.cs`, `ChatMailbox.cs` | Plugin. A window in the game for chatting with Claude |
 | `chat_helper.py`, `start-chat.cmd` | Carries the chat to Claude, with the plant's readings |
+| `AutopilotPanel.cs`, `PanelState.cs` | Plugin. A window in the game for the autopilot |
+| `autopanel.py`, `start-autopilot.cmd` | Starts and stops the autopilot for that window, and passes targets on |
 | `build.ps1` | Builds the plugins |
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
@@ -194,6 +196,14 @@ You set targets, and it moves the controls that govern them. Without a target it
 
 **When it stops:** `autopilot.py stop` sends nothing more and leaves the plant at its last settings. If the autopilot crashes, the guard goes to 1x and keeps watching until you move a control. If the game closes, reading simply fails, and if another save is loaded both end without sending anything. If the guard dies, the autopilot ends. After a trip, delete `autopilot/tripped` before the next run.
 
+**In the game:** `AutopilotPanel.dll` adds a window for all of this. It hasn't been used in the game yet.
+
+1. Install the plugin as above. Keep `autopanel.py`, `autopilot.py`, `autoguard.py`, `nuc.py`, `pilot.py` and `start-autopilot.cmd` in one folder.
+2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
+3. Press **F7**. Up and Down pick a line, Left and Right change it, Enter sends it, and Delete makes that line's controls yours. Flying needs a second Enter.
+
+While the panel is closed and the autopilot runs, a line at the top of the screen shows it. The autopilot and its guard run in windows of their own, so they go on if the game's panel or its helper stops. The key, the text size and the status line are in `BepInEx\config\local.autopilotpanel.cfg`.
+
 Run it on the game's PC, because the guard needs the mod there. Don't run `power.py`, `drive.py`, `guard.py` or another AI player at the same time.
 
 ## What has been tested
@@ -216,9 +226,10 @@ In the game, on V 2.2.26.229:
 | `pilot.py` | | Everything |
 | `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself | The rods, main valves, new targets, a guard shutdown, 2x and 4x, and the fixes made after that flight |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
+| AutopilotPanel and `autopanel.py` | | Everything. The window itself has never been drawn |
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
-Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_fast.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
+Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_autopanel.py`, `test_fast.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
 
 Results and lessons are in [RESEARCH.md](../RESEARCH.md#controls-the-webserver-is-missing).
