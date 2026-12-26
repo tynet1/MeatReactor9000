@@ -1,0 +1,737 @@
+"""Autopilot: holds a running plant at the targets you give it, on every loop that is running.
+
+    py -3.12 autopilot.py run                 watches and says what it would do; sends nothing
+    py -3.12 autopilot.py run --live          flies the plant, and starts its own guard in a second window
+    py -3.12 autopilot.py set core_temp 325   a new target, any time
+    py -3.12 autopilot.py set steam.3 70      for one loop only
+    py -3.12 autopilot.py set power demand    follows the city; a number is total MW
+    py -3.12 autopilot.py set power hold      only turns the main valves down when steam or the resistor banks need it (the start setting)
+    py -3.12 autopilot.py set power off       gives those controls back to you. "set" with a value takes them again
+    py -3.12 autopilot.py targets             the targets and the latest readings
+    py -3.12 autopilot.py stop                hands everything back and leaves the plant as it is
+
+    target      control it moves                    range
+    core_temp   all rods                            290 to 350 C
+    steam       turbine bypass, per loop            45 to 85 bar
+    water       secondary (feed) pump, per loop     30000 to 39000 L
+    power       main steam valves, loops on grid    15 to 400 MW, demand or hold
+    tank        operational ejector                 700 to 1800
+
+Without a target it holds what it finds when it starts. It doesn't start a plant: drive.py and fast.py do that.
+Move a control yourself and it lets go of that control only. Dials that are linked at the panel, or stand alike, are turned together. Rods come out at 1x only, 0.5 at most at a time.
+"""
+import collections, json, os, statistics, subprocess, sys, time, urllib.parse
+import nuc, pilot
+from nuc import is_true, num
+
+FOLDER = nuc.ROOT / "autopilot"
+TARGETS, STOP, ALIVE, GUARD_ALIVE, TRIP, SLOW, STATUS, OVER = "targets.json", "stop", "alive", "guard-alive", "tripped", "slow-down", "status.json", "over"
+RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800)}
+PER_LOOP = ("steam", "water")
+LOOPS = (0, 1, 2)
+
+RODS, EJECTOR = "RODS_ALL_POS_ORDERED", "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE"
+BYPASS, VALVE, FEED = "STEAM_TURBINE_{}_BYPASS_ORDERED", "MSCV_{}_OPENING_ORDERED", "COOLANT_SEC_CIRCULATION_PUMP_{}_ORDERED_SPEED"
+COMMANDS = {RODS, EJECTOR, *(n.format(i) for n in (BYPASS, VALVE, FEED) for i in LOOPS), *(f"ROD_BANK_POS_{i}_ORDERED" for i in range(9))}
+
+NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
+CONDENSER_PRESSURE VACUUM_RETENTION_TANK_VOLUME CONDENSER_VACUUM_PUMP_ACTIVE STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED POWER_DEMAND_MW
+RES_ABSORPTION_CAPACITY_MW RES_EFFECTIVELY_DERIVED_ENERGY_MW RESISTOR_BANKS_JSON""".split() + nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL
+LOOP = {"water": "COOLANT_SEC_{}_LIQUID_VOLUME", "steam": "COOLANT_SEC_{}_PRESSURE", "valve": "MSCV_{}_OPENING_ACTUAL",
+        "bypass": "STEAM_TURBINE_{}_BYPASS_ACTUAL", "feed": "COOLANT_SEC_CIRCULATION_PUMP_{}_ORDERED_SPEED", "feed_speed": "COOLANT_SEC_CIRCULATION_PUMP_{}_SPEED", "feed_size": "COOLANT_SEC_CIRCULATION_PUMP_{}_CAPACITY",
+        "core_pump": "COOLANT_CORE_CIRCULATION_PUMP_{}_SPEED", "core_pump_order": "COOLANT_CORE_CIRCULATION_PUMP_{}_ORDERED_SPEED",
+        "rpm": "STEAM_TURBINE_{}_RPM", "kw": "GENERATOR_{}_KW", "breaker": "GENERATOR_{}_BREAKER"}
+NAMES += [n.format(i) for i in LOOPS for n in LOOP.values()]
+
+FEED_GAIN = 1.5  # the water gains this much more than the pump brings, because colder water evaporates less
+BYPASS_GAIN = 0.008  # bar per second for one percent. Measured 0.003 to 0.008; the strongest, so that it never overcorrects
+FURTHER_OUT = 3.0  # the rods may go this much further out than where they were when it took them
+VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
+BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
+CORE_HOT = 358.0
+MARGIN = 5.0  # MW above the city's demand
+
+
+def clamp(v, low, high):
+    return max(low, min(high, v))
+
+
+class Plant(nuc.Plant):
+    """The webserver, with the autopilot's own list of commands."""
+
+    def read(self, names=NAMES):
+        return super().read(names)
+
+    def post(self, name, value):
+        if name not in COMMANDS:
+            raise ValueError(f"{name} is not one of the autopilot's controls")
+        if not self.live:
+            raise RuntimeError("not live: no commands are sent")
+        self.log.write("command", quiet=True, name=name, value=value)
+        try:
+            with self.open(urllib.parse.urlencode({"variable": name, "value": value}), data=b"", method="POST") as r:
+                r.read()
+        except OSError as e:
+            raise nuc.Down(f"{name}={value}: {type(e).__name__}: {e}") from e
+
+
+def loop(r, i):
+    """The readings of one loop. on_grid: its breaker is closed (the game's reading is true when it is open)."""
+    out = {k: num(r.get(n.format(i))) for k, n in LOOP.items()}
+    breaker = r.get(LOOP["breaker"].format(i))
+    out["on_grid"] = breaker is not None and not is_true(breaker)
+    out["running"] = out["on_grid"] or (out["feed"] or 0) >= 1 and (out["steam"] or 0) > 20
+    return out
+
+
+class SaveWatch:
+    """Notices that another save was loaded, by the plant's clock."""
+
+    def __init__(self):
+        self.stamp = self.day = None
+
+    def other(self, r):
+        stamp, day = num(r.get("TIME_STAMP")), num(r.get("TIME_DAY"))
+        if stamp is None:
+            return False
+        old, old_day, self.stamp, self.day = self.stamp, self.day, stamp, day
+        if old is None or None not in (day, old_day) and day == old_day + 1 and stamp < old:  # midnight, in case the clock starts again
+            return False
+        return stamp < old - 1 or stamp > old + 30
+
+
+class Median:
+    """The middle of the last three readings: the core temperature sometimes reads 1 C too high once."""
+
+    def __init__(self):
+        self.last = collections.deque(maxlen=3)
+
+    def add(self, v):
+        if v is None:
+            return None
+        self.last.append(v)
+        return statistics.median(self.last)
+
+
+class Control:
+    """One control: what was ordered last, and whether the plant still shows that. Some have no order to read back, only where they are."""
+
+    def __init__(self, name, tolerance):
+        self.name, self.tolerance = name, tolerance
+        self.order = None
+
+    def adopt(self, value, t):
+        self.order, self.path, self.arrived, self.last = value, (value, value), True, value
+        self.at = self.moving = t
+        self.resent, self.odd = False, 0
+
+    def ordered(self, value, reading, t):
+        self.path = (reading, self.order, value)  # it may still be on its way to the last order
+        self.order, self.arrived, self.resent, self.at, self.moving, self.odd = value, False, False, t, t, 0
+
+    def check(self, reading, t):
+        """None, "lost" (send it again) or "moved" (somebody else has it)."""
+        if abs(reading - self.last) > 0.05:
+            self.moving = t
+        self.last = reading
+        near = lambda a: abs(reading - a) <= self.tolerance
+        if near(self.order):
+            self.arrived, self.odd = True, 0
+            return None
+        outside = not min(self.path) - self.tolerance <= reading <= max(self.path) + self.tolerance
+        if self.arrived or outside:
+            self.odd += 1
+            return "moved" if self.odd >= 2 else None
+        if t - max(self.at, self.moving) > 12:
+            if self.resent or not any(near(p) for p in self.path):
+                return "moved"
+            self.resent, self.at = True, t
+            return "lost"
+        return None
+
+
+class Trend:
+    """Readings over plant time, so that game speed doesn't change what a rate means."""
+
+    def __init__(self, keep=130):
+        self.rows, self.keep = collections.deque(), keep
+
+    def add(self, now, values):
+        self.rows.append((now, values))
+        while now - self.rows[0][0] > self.keep:
+            self.rows.popleft()
+
+    def rate(self, key, seconds):
+        """Change per plant second over about the last seconds, or None if they aren't covered yet."""
+        if not self.rows:
+            return None
+        now, new = self.rows[-1]
+        for t, old in reversed(self.rows):
+            if now - t >= seconds * 0.9:
+                a, b = old.get(key), new.get(key)
+                return None if None in (a, b) else (b - a) / (now - t)
+        return None
+
+
+def read_json(path):
+    try:
+        out = json.loads(path.read_text(encoding="utf-8"))
+        return out if isinstance(out, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    tmp = path.with_name(f"{path.name}-{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    for _ in range(20):  # Windows refuses while somebody reads it
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    tmp.unlink(missing_ok=True)
+
+
+def written_time(path):
+    try:
+        return float(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def parse_target(name, value):
+    """(name, value) checked. The value is a number, "demand" or "off". Raises ValueError with the reason."""
+    base, dot, which = name.partition(".")
+    if base not in RANGES or dot and (base not in PER_LOOP or which not in ("1", "2", "3")):
+        raise ValueError(f"no target is called {name}. There are: {', '.join(RANGES)}, and steam.1 or water.3 for one loop")
+    if value == "off" or value in ("demand", "hold") and base == "power":
+        return name, value
+    v, (low, high) = num(value), RANGES[base]
+    if v is None or not low <= v <= high:
+        raise ValueError(f"{base} goes from {low} to {high}{', or demand, or hold' if base == 'power' else ''}, or off")
+    return name, v
+
+
+class Autopilot:
+    def __init__(self, plant, log, folder, live=False, wall=time.time):
+        self.plant, self.log, self.folder, self.live, self.wall = plant, log, folder, live, wall
+        self.trend, self.saves = Trend(), SaveWatch()
+        self.now, self.last_wall = 0.0, None  # plant seconds since it started
+        self.controls = {}
+        self.targets, self.seen_targets = {}, {}
+        self.free = {}  # control -> why it isn't ours
+        self.together = {}  # kind of dial -> whether all loops get the same setting
+        self.median = Median()
+        self.links = {}  # control that was moved -> (when, where it was)
+        self.said, self.next = {}, {}
+        self.rod_step, self.rod_move, self.rod_limit = 0.1, None, None
+        self.no_rods_out_until = 0.0
+        self.alarms_at_start = None
+        self.guard_seen = wall()
+        self.core_pumps = None
+        self.grid, self.grid_at = None, 0.0
+        self.ended = None
+
+    # --- helpers
+
+    def tell(self, kind, every=120, **data):
+        if self.wall() - self.said.get(kind, -1e9) >= every:
+            self.said[kind] = self.wall()
+            self.log.write(kind, **data)
+
+    def end(self, why):
+        self.ended = why
+        self.log.write("ENDED", why=why, note="the plant keeps its last settings; stay at 1x until you have it")
+        return False
+
+    def ready(self, key):
+        """Whether the wait that done() set is over. Waits are in plant seconds."""
+        return self.now >= self.next.get(key, 0.0)
+
+    def done(self, key, seconds):
+        self.next[key] = self.now + seconds
+
+    def control(self, name, reading, tolerance=0.6):
+        """The control if it is ours to move now, else None. Notices when somebody else moves it."""
+        if reading is None or name in self.free:
+            return None
+        c = self.controls.setdefault(name, Control(name, tolerance))
+        t = self.wall()
+        if c.order is None or not self.live:
+            c.adopt(reading, t)
+            return c
+        state = c.check(reading, t)
+        if state == "lost":
+            self.log.write("sent_again", name=name, value=c.order)
+            self.send(name, c.order)
+        elif state == "moved":
+            self.let_go(name, "it was moved, by you or by the guard", ordered=c.order, reads=reading)
+            self.links[name] = (t, c.order)
+            return None
+        return c
+
+    def let_go(self, name, why, **data):
+        self.free[name] = why
+        self.controls.pop(name, None)
+        self.log.write("YOU_HAVE", control=name, why=why, **data)
+
+    def check_links(self, r):
+        """Dials that are linked at the panel move together: then an order for one loop turns all of them."""
+        t = self.wall()
+        for name, (when, was) in list(self.links.items()):
+            if t - when > 25:
+                del self.links[name]
+                continue
+            for kind, reading in ((BYPASS, "bypass"), (VALVE, "valve"), (FEED, "feed")):
+                group = {kind.format(i): i for i in LOOPS}
+                if name not in group:
+                    continue
+                here = loop(r, group[name])[reading]
+                for other in group:
+                    c = self.controls.get(other)
+                    if other != name and c and c.arrived and here is not None and abs(here - c.order) < 0.1 and abs(was - c.order) > 0.5 and abs(c.at - when) < 25:
+                        self.log.write("LINKED_AT_THE_PANEL", controls=reading, note="all loops now get the same setting")
+                        self.together[kind] = True
+                        for n in group:  # they all stand where this order put them
+                            self.free.pop(n, None)
+                            self.controls.pop(n, None)
+                        self.links.clear()
+                        return
+
+    def send(self, name, value):
+        try:
+            self.plant.post(name, f"{value:g}")
+        except (nuc.Down, RuntimeError) as e:
+            self.tell("command_failed", name=name, value=value, error=str(e))
+
+    def move(self, c, value, reading, why):
+        self.log.write("move" if self.live else "WOULD_MOVE", control=c.name, before=round(c.order, 2), to=value, why=why)
+        if self.live:
+            c.ordered(value, reading, self.wall())
+            self.send(c.name, value)
+
+    # --- targets
+
+    def load_targets(self, r, loops):
+        """Takes what changed in the file. A target that is set again also takes its controls back."""
+        for name, row in read_json(self.folder / TARGETS).items():
+            if not isinstance(row, dict) or self.seen_targets.get(name) == row:
+                continue
+            self.seen_targets[name] = row
+            try:
+                name, value = parse_target(name, row.get("value"))
+            except ValueError as e:
+                self.log.write("target_ignored", name=name, why=str(e))
+                continue
+            base, _, which = name.partition(".")
+            keys = [name] if which else [f"{base}.{i + 1}" for i in LOOPS] if base in PER_LOOP else [base]
+            for key in keys:
+                self.targets[key] = value
+                for control in self.governs(key):
+                    self.free.pop(control, None)
+                    self.controls.pop(control, None)
+                if which:  # you want them different
+                    self.together[BYPASS if base == "steam" else FEED] = False
+            if base == "core_temp":
+                self.rod_limit, self.rod_move = None, None
+            self.log.write("target", name=name, value=value)
+        held = {"core_temp": num(r.get("CORE_TEMP")), "tank": 1250.0,
+                "power": "hold"}
+        held.update({f"{k}.{i + 1}": x[k] for i, x in loops.items() if x["running"] for k in PER_LOOP})
+        for key, value in held.items():
+            if key not in self.targets and value is not None:
+                self.targets[key] = value if value == "hold" else round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
+                self.log.write("holds_what_it_found", name=key, value=self.targets[key])
+
+    @staticmethod
+    def governs(key):
+        base, _, which = key.partition(".")
+        if base in PER_LOOP:
+            return [{"steam": BYPASS, "water": FEED}[base].format(int(which) - 1)]
+        return {"core_temp": [RODS], "tank": [EJECTOR], "power": [VALVE.format(i) for i in LOOPS]}[base]
+
+    def target(self, key):
+        v = self.targets.get(key)
+        return None if v == "off" else v
+
+    # --- the loop
+
+    def tick(self):
+        """Reads once and orders what is needed. Returns False when it is time to end."""
+        t = self.wall()
+        if (self.folder / STOP).exists():
+            return self.end("you stopped it")
+        if (self.folder / OVER).exists():
+            return self.end("the guard ended: " + (self.folder / OVER).read_text())
+        if self.live:
+            (self.folder / ALIVE).write_text(str(t))
+            self.guard_seen = written_time(self.folder / GUARD_ALIVE) or self.guard_seen
+            if t - self.guard_seen > 15:
+                return self.end("the guard isn't running")
+        try:
+            r = self.plant.read()
+        except nuc.Down as e:
+            self.tell("read_failed", every=30, error=str(e))
+            self.last_wall = None
+            return True
+        if self.saves.other(r):
+            return self.end("another save was loaded")
+        speed = num(r.get("GAME_SIM_SPEED"))
+        if not speed:
+            self.last_wall = None
+            return True  # paused: nothing changes and nothing may be sent
+        self.now += min(t - self.last_wall, 5) * speed if self.last_wall is not None else 0
+        self.last_wall = t
+        loops = {i: loop(r, i) for i in LOOPS}
+        core, tank = self.median.add(num(r.get("CORE_TEMP"))), num(r.get("VACUUM_RETENTION_TANK_VOLUME"))
+        if core is None:
+            self.tell("core_temperature_missing", every=30)
+            return True
+        self.trend.add(self.now, {"core": core, "tank": tank, **{f"steam{i}": x["steam"] for i, x in loops.items()}, **{f"water{i}": x["water"] for i, x in loops.items()}})
+        self.load_targets(r, loops)
+        hold_back = self.cautious(r, loops)
+        tripped = (self.folder / TRIP).exists()
+        if tripped:
+            self.tell("GUARD_TRIPPED_only_water_and_tank_are_held", every=300, why=(self.folder / TRIP).read_text())
+        else:
+            self.rods(r, core, speed, hold_back)
+        running = {i: x for i, x in loops.items() if x["running"]}
+        self.dials(FEED, "feed", running, self.water)
+        if not tripped:  # a slowing turbine is the guard's: steam once turned one again
+            self.dials(BYPASS, "bypass", {i: x for i, x in running.items() if not (x["on_grid"] and (x["rpm"] or 0) < 2950)}, self.steam)
+        if not tripped:
+            self.power(r, loops, hold_back)
+        self.tank(r, tank, loops)
+        self.check_links(r)
+        self.show(r, loops, core, tank, speed)
+        return True
+
+    def cautious(self, r, loops):
+        """Why the rods may not come out and the power may not go up, or None."""
+        alarms = str(r.get("ALARMS_ACTIVE") or "")
+        if self.alarms_at_start is None:
+            self.alarms_at_start = alarms
+        rate = self.trend.rate("core", 10)
+        pumps = [x["core_pump_order"] for x in loops.values()]
+        if self.core_pumps is not None and pumps != self.core_pumps or rate is not None and rate < -0.5:
+            # Cold water from another loop took one core down by 50 C in 20 s. It passes, and the core takes off if the rods came out.
+            self.no_rods_out_until = self.now + 180
+        self.core_pumps = pumps
+        why = (alarms and alarms != self.alarms_at_start and f"alarm: {alarms}" or self.now < self.no_rods_out_until and "a coolant pump changed or the core dropped fast"
+               or (num(r.get("CONDENSER_PRESSURE")) or 0) > 0.15 and "vacuum is poor" or None)
+        if why:
+            self.tell("holding_back", why=why)
+        return why
+
+    def rods(self, r, core, speed, hold_back):
+        aim = self.target("core_temp")
+        each = nuc.banks(r, nuc.BANKS_ORDERED)
+        if aim is None or RODS in self.free or not each:
+            return
+        if max(each) - min(each) > 0.15 and (self.controls.get(RODS) is None or self.controls[RODS].arrived):
+            self.let_go(RODS, "the rod banks have different positions", positions=each)
+            return
+        c = self.control(RODS, min(each), 0.015)
+        if not c:
+            return
+        if self.rod_limit is None:
+            self.rod_limit = c.order - FURTHER_OUT
+        rate = self.trend.rate("core", max(20, 12 * speed))
+        since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
+        if rate is None:
+            return
+        if (core > CORE_HOT or core > aim + 12 and rate > 0 or rate > 0.3) and since > 10:
+            self.move_rods(c, 0.5, rate, 0, f"core {core:.1f} C, rising {rate * 60:.1f} a minute")
+            return
+        if since < 45:
+            return
+        want = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
+        if self.live and self.rod_move and self.rod_move[2]:  # what did the last step do?
+            did = (rate - self.rod_move[1]) / self.rod_move[2]
+            self.rod_step = clamp(self.rod_step * (1.5 if did < 0.5 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
+            self.rod_move = (*self.rod_move[:2], 0)
+        off = want - rate
+        if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01:
+            return
+        why = f"core {core:.1f} C, changing {rate * 60:+.1f} a minute, target {aim:g}"
+        if off < 0:
+            self.move_rods(c, round(self.rod_step, 2), rate, off, why)
+        elif hold_back:
+            return
+        elif speed > 1:
+            if core < aim - 1.5:
+                self.tell("CORE_COOLS_AND_RODS_NEED_1X", every=300, core=round(core, 1), target=aim)
+                if core < aim - 3 and self.live and self.ready("slow"):
+                    self.done("slow", 1200)
+                    (self.folder / SLOW).write_text("the core cools, and the rods come out at 1x only")
+        elif c.order - 0.02 < self.rod_limit - 1e-6:
+            self.tell("RODS_AT_MY_LIMIT", limit=round(self.rod_limit, 1), note="set core_temp again to allow more, or lower it")
+        else:
+            self.move_rods(c, -min(round(self.rod_step, 2), c.order - self.rod_limit), rate, off, why)
+
+    def move_rods(self, c, by, rate, wanted, why):
+        to = round(clamp(c.order + by, 0, 100), 2)
+        if to != c.order:
+            self.move(c, to, c.order, why)
+            self.rod_move = (self.now, rate, wanted)
+
+    def dials(self, kind, reading, loops, wanted):
+        """Turns the dial of each loop, or all of them alike by the average when they are linked at the panel or stood alike at the start."""
+        group = {}
+        for i, x in loops.items():
+            c = self.control(kind.format(i), x[reading]) if self.target(f"{'steam' if kind == BYPASS else 'water'}.{i + 1}") is not None else None
+            if c:
+                group[i] = c
+        if kind == BYPASS and kind not in self.together and len(group) > 1:
+            orders = [c.order for c in group.values()]
+            self.together[kind] = max(orders) - min(orders) < 0.6
+            if self.together[kind]:
+                self.log.write("TURNED_TOGETHER", controls=reading, note="they stand alike, so they may be linked. Set steam.1 to steam.3 to have them apart")
+        if not self.together.get(kind) or len(group) < 2:
+            for i, c in group.items():
+                to = wanted(i, loops[i], c)
+                if to:
+                    self.move(c, to[0], loops[i][reading], to[1])
+            return
+        asks = [(c, i, wanted(i, loops[i], c, True)) for i, c in group.items()]
+        if any(a[2] is None for a in asks) or not self.ready(kind):
+            return
+        first = asks[0][0]
+        step = sum(to - c.order for c, _, (to, _, _) in asks) / len(asks)
+        to = round(first.order) + round(step)
+        if abs(step) >= 0.6 and to != round(first.order):
+            for c, i, (_, why, _) in asks:
+                self.move(c, to, loops[i][reading], why + ", all alike")
+            self.done(kind, max(a[2][2] for a in asks))
+
+    def steam(self, i, x, c, all_alike=False):
+        """The bypass setting that loop i wants, and why. With all_alike also when nothing needs doing, and with the wait after it."""
+        aim, rate = self.target(f"steam.{i + 1}"), self.trend.rate(f"steam{i}", 30)
+        if rate is None or x["steam"] is None or not all_alike and not self.ready(f"steam{i}"):
+            return None
+        off = aim - x["steam"]
+        urgent = x["steam"] > max(aim + 10, 88)
+        want = clamp(off / 150, -0.04, 0.04)  # bar per second
+        step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
+        if urgent:
+            step = 5
+        elif abs(off) < 1 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
+            step = 0
+        to = clamp(round(c.order) + round(clamp(step, -5, 5)), 0, 100)
+        if to == round(c.order) and step > 0 and off < -8:
+            self.tell(f"BYPASS_{i + 1}_IS_FULLY_OPEN_and_steam_is_high", steam=round(x["steam"], 1))
+        why, wait = f"loop {i + 1} steam {x['steam']:.1f} bar, changing {rate * 60:+.1f} a minute, target {aim:g}", 8 if urgent else 40
+        if all_alike:
+            return to, why, wait
+        if to == round(c.order):
+            return None
+        self.done(f"steam{i}", wait)
+        return to, why
+
+    def water(self, i, x, c, all_alike=False):
+        """The feed pump setting that loop i wants, like steam()."""
+        aim, rate = self.target(f"water.{i + 1}"), self.trend.rate(f"water{i}", 15)
+        if None in (rate, x["water"], x["feed_speed"]):
+            return None
+        if x["feed_speed"] < c.order - 8 and self.wall() - c.at > 90:
+            self.tell(f"FEED_PUMP_{i + 1}_DOES_NOT_FOLLOW", ordered=c.order, speed=x["feed_speed"])
+        if not all_alike and not self.ready(f"water{i}") or abs(x["feed_speed"] - c.order) > 1.5:  # still on its way
+            return None
+        want = 0 if abs(aim - x["water"]) < 300 else clamp((aim - x["water"]) / 250, -6, 6)  # litres a second
+        step = (want - rate) / (FEED_GAIN * (x["feed_size"] or 100) / 100)
+        most = 12 if x["water"] < 28000 else 5
+        to = clamp(round(c.order + clamp(step, -most, most)), 1, 100)
+        why = f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}"
+        if all_alike:
+            return to, why, 30
+        if abs(step) < 0.6 or to == c.order:
+            return None
+        self.done(f"water{i}", 30)
+        return to, why
+
+    def power(self, r, loops, hold_back):
+        grid = {i for i, x in loops.items() if x["on_grid"]}
+        if grid != self.grid:  # a breaker once read open for 100 seconds while its generator ran on, so the others don't make up for it at once
+            self.grid_at = self.now if self.grid is not None else -300.0
+            if self.grid is not None:
+                self.log.write("breakers_changed", on_the_grid=[i + 1 for i in grid], note="no power changes for 5 minutes")
+            self.grid = grid
+        aim, demand = self.target("power"), num(r.get("POWER_DEMAND_MW"))
+        on = {i: x for i, x in loops.items() if x["on_grid"] and None not in (x["valve"], x["kw"], x["rpm"]) and x["valve"] >= 1}
+        ours = {i: self.control(VALVE.format(i), x["valve"]) for i, x in on.items()} if aim is not None else {}
+        ours = {i: c for i, c in ours.items() if c and c.arrived}
+        if not ours:
+            return
+        if aim == "demand":
+            if demand is None:
+                return
+            aim = demand + MARGIN
+        made = sum(x["kw"] for x in on.values()) / 1000
+        aim = made if aim == "hold" else aim
+        taken, capacity = num(r.get("RES_EFFECTIVELY_DERIVED_ENERGY_MW")) or 0.0, num(r.get("RES_ABSORPTION_CAPACITY_MW")) or 0.0
+        hottest = max((pilot.bank_temperatures(r.get("RESISTOR_BANKS_JSON")) or {"": 0}).values(), default=0)
+        each = {i: on[i]["kw"] / 1000 / max(on[i]["valve"], 1) for i in ours}  # MW for one percent
+        starving = [i for i in ours if on[i]["steam"] is not None and on[i]["bypass"] < 1 and self.target(f"steam.{i + 1}") and on[i]["steam"] < self.target(f"steam.{i + 1}") - 5 and (self.trend.rate(f"steam{i}", 30) or 0) < 0.005]
+        lower = {i: c for i, c in ours.items() if round(c.order) > VALVE_LEAST}
+        if VALVE not in self.together and len(ours) > 1:  # like the bypasses
+            self.together[VALVE] = max(c.order for c in ours.values()) - min(c.order for c in ours.values()) < 0.6
+        alike = self.together.get(VALVE) and len(ours) > 1
+        if alike and len(ours) < len(on):
+            return  # one of them is still turning, or yours
+        one = 0.6 * (sum(each.values()) if alike else min(each.values()))
+        if hottest > BANK_CUT:
+            return  # the guard is turning them down now
+        if hottest > BANK_HOT and lower:
+            if self.ready("valve_in"):
+                self.turn(max(lower, key=lambda i: lower[i].order), -1, ours, on, f"resistor bank at {hottest:.0f} C")
+                self.done("valve_in", 8)
+        elif any(i in lower for i in starving):
+            if self.ready("valve_in"):
+                i = next(i for i in starving if i in lower)
+                self.turn(i, -1, ours, on, f"loop {i + 1} steam is down to {on[i]['steam']:.0f} bar with its bypass shut")
+                self.done("valve_in", 15)
+                self.done("valve", 120)
+        elif self.ready("valve") and self.now - self.grid_at >= 300:
+            if made - aim > one and lower:
+                self.turn(max(lower, key=lambda i: lower[i].order), -1, ours, on, f"{made:.0f} MW, target {aim:.0f}")
+                self.done("valve", 25)
+            elif aim - made > one and not hold_back:
+                i = min(ours, key=lambda i: ours[i].order)
+                if hottest > BANK_WARM or demand is None or made + one / 0.6 - demand > max(BANK_SHARE * capacity, 0.0):
+                    self.tell("NO_MORE_POWER_the_resistor_banks_are_the_limit", every=600, into_banks=round(taken), hottest=hottest, capacity=capacity)
+                elif on[i]["bypass"] < 1 and on[i]["steam"] < (self.target(f"steam.{i + 1}") or 0) + 1:
+                    self.tell("NO_MORE_POWER_there_is_no_spare_steam", every=600, note="a higher core_temp makes more")
+                elif ours[i].order < 100:
+                    self.turn(i, 1, ours, on, f"{made:.0f} MW, target {aim:.0f}")
+                    self.done("valve", 40)
+
+    def turn(self, i, by, ours, on, why):
+        """Turns a main valve, and the bypass the other way, so that the loop still takes about as much steam."""
+        loops, to = list(ours) if self.together.get(VALVE) else [i], round(ours[i].order) + by
+        for j in loops:
+            self.move(ours[j], to, on[j]["valve"], why)
+        bypasses = {j: self.controls.get(BYPASS.format(j)) for j in loops if self.target(f"steam.{j + 1}") is not None}
+        if None in bypasses.values() or self.together.get(BYPASS) and len(loops) < len(on):
+            return  # one bypass can't be turned alone when they are linked
+        for j, b in bypasses.items():
+            if 0 <= round(b.order) - by <= 100:
+                self.move(b, round(b.order) - by, on[j]["bypass"], f"goes with valve {j + 1}")
+
+    def tank(self, r, tank, loops):
+        aim, rate = self.target("tank"), self.trend.rate("tank", 45)
+        spinning = any((x["rpm"] or 0) > 2900 for x in loops.values())  # this ejector runs on turbine steam
+        if aim is None or tank is None or not spinning or not is_true(r.get("CONDENSER_VACUUM_PUMP_ACTIVE")):
+            return
+        c = self.control(EJECTOR, num(r.get("STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED")))
+        if not c or rate is None or not self.ready("tank"):
+            return
+        off = clamp((aim - tank) / 10, -60, 60) - rate * 60  # litres a minute
+        if abs(off) > 15 and not (off < 0 and (num(r.get("CONDENSER_PRESSURE")) or 0) > 0.12):  # poor vacuum needs the ejector
+            to = clamp(round(c.order) + (1 if off > 0 else -1) * clamp(int(abs(off) / 10), 1, 5), 2, 50)
+            if to != round(c.order):
+                self.move(c, to, c.order, f"tank {tank:.0f}, changing {rate * 60:+.0f} a minute, target {aim:g}")
+            self.done("tank", 60)
+
+    def show(self, r, loops, core, tank, speed):
+        if self.wall() - self.said.get("state", -1e9) < 30:
+            return
+        self.said["state"] = self.wall()
+        state = {"plant": r.get("TIME"), "speed": speed, "core": round(core, 1), "rods": min(nuc.banks(r) or [-1]), "tank": tank and round(tank),
+                 "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"),
+                 "loops": {i + 1: {k: x[k] and round(x[k], 1) for k in ("steam", "water", "valve", "bypass", "feed")} for i, x in loops.items() if x["running"]}}
+        self.log.write("state", **state)
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, **state})
+
+
+def not_ready(r):
+    """Why this plant can't be taken over now. Empty if it can."""
+    loops = [loop(r, i) for i in LOOPS]
+    core, speed, integrity = (num(r.get(n)) for n in ("CORE_TEMP", "GAME_SIM_SPEED", "CORE_INTEGRITY"))
+    out = []
+    if not speed:
+        out.append("the game is paused")
+    if core is None or not 270 <= core <= 355:
+        out.append(f"the core is at {core} C; it takes over between 270 and 355")
+    if integrity is None or integrity < 90:
+        out.append(f"core integrity reads {integrity}")
+    if not any(x["on_grid"] for x in loops):
+        out.append("no generator is on the grid")
+    if not nuc.banks(r) or not nuc.banks(r, nuc.BANKS_ORDERED):
+        out.append("the rod banks can't be read")
+    for i, x in enumerate(loops):
+        if x["on_grid"] and (x["rpm"] or 0) < 2950:
+            out.append(f"turbine {i + 1} is at {x['rpm']} rpm with its breaker closed: open the breaker and shut its main steam valve")
+        if x["running"] and (x["water"] or 0) < 20000:
+            out.append(f"steam generator {i + 1} holds {x['water']} L: raise its feed pump until it has 20000")
+    return out
+
+
+def run(live):
+    FOLDER.mkdir(exist_ok=True)
+    log = nuc.Log(FOLDER / f"log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl")
+    if live and (FOLDER / TRIP).exists():
+        sys.exit(f"the guard tripped last time: {(FOLDER / TRIP).read_text()}. Look at the plant, delete {FOLDER / TRIP}, then start again")
+    for name in (ALIVE, GUARD_ALIVE):
+        if time.time() - (written_time(FOLDER / name) or 0) < 15:
+            sys.exit("an autopilot or its guard is running already: autopilot.py stop, then wait 15 seconds")
+    plant = Plant(log, live=live)
+    try:
+        why = not_ready(plant.read())
+    except nuc.Down as e:
+        sys.exit(f"the webserver can't be read: {e}")
+    if why:
+        sys.exit("not taking over: " + "; ".join(why))
+    for name in (STOP, SLOW, OVER, TARGETS):  # targets of an earlier plant don't count
+        (FOLDER / name).unlink(missing_ok=True)
+    if live:
+        (FOLDER / ALIVE).write_text(str(time.time()))
+        subprocess.Popen([sys.executable, str(nuc.ROOT / "autoguard.py"), "--live"], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        for _ in range(30):
+            if time.time() - (written_time(FOLDER / GUARD_ALIVE) or 0) < 5:
+                break
+            time.sleep(0.5)
+        else:
+            (FOLDER / STOP).touch()
+            sys.exit("the guard didn't start; nothing was sent")
+    log.write("autopilot_start", live=live)
+    auto = Autopilot(plant, log, FOLDER, live)
+    try:
+        while auto.tick():
+            time.sleep(1)
+    except KeyboardInterrupt:
+        auto.end("you stopped it")
+    if auto.ended == "the guard isn't running":
+        sys.exit(1)
+    (FOLDER / STOP).touch()  # a clean end: the guard goes too. After a crash it stays
+    (FOLDER / ALIVE).unlink(missing_ok=True)
+
+
+def main(args):
+    if args[:1] == ["run"] and set(args[1:]) <= {"--live"}:
+        run("--live" in args)
+    elif args[:1] == ["set"] and len(args) == 3:
+        try:
+            name, value = parse_target(args[1], args[2])
+        except ValueError as e:
+            sys.exit(str(e))
+        if time.time() - (read_json(FOLDER / STATUS).get("t") or 0) > 60:
+            sys.exit("the autopilot isn't running")
+        targets = read_json(FOLDER / TARGETS)
+        if "." not in name:
+            targets = {k: v for k, v in targets.items() if k.partition(".")[0] != name}
+        targets[name] = {"value": value, "at": time.time()}
+        write_json(FOLDER / TARGETS, targets)
+        print(f"{name}: {value}")
+    elif args == ["targets"]:
+        print(json.dumps(read_json(FOLDER / STATUS), indent=1))
+    elif args == ["stop"]:
+        FOLDER.mkdir(exist_ok=True)
+        (FOLDER / STOP).touch()
+        print("stopping; the plant keeps its last settings")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

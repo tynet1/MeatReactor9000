@@ -140,6 +140,7 @@ They send nothing without `--live`. Run only one of the starting or holding scri
 | `fast.py` with `fastguard.py` | A **new Sandbox game** with only loop 3 complete and fuel in three bays: first power in 5 min 31 s and on the grid in 9 min 42 s, in its one run. The game crashed 90 seconds later, for an unknown reason | Any other difficulty or plant. It refuses them |
 | `drive.py` with `guard.py` | The older, slower start of loop 3. It took 23 min 44 s with stops, and hasn't done a start in one go since | Advanced. More than one loop |
 | `power.py` with `guard.py` | Holding a chosen output on loop 3 | Two loops |
+| `autopilot.py`, which starts its own guard | Holding core temperature, steam, water, power and the retention tank at [targets](README.md#autopilot), on one to three loops. **Not yet tried in the game** | Starting a plant |
 | `web_start.py` | Starting the webserver, for this PC only | Reading from another computer |
 
 `guard.py` puts the rods in if loop 3's core pump runs below 40. Some plants run it slower on purpose, and Tyler's Advanced plant does, so it would shut that one down at once.
