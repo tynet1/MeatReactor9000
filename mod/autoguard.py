@@ -10,12 +10,12 @@ It ends with the autopilot, and when another save is loaded.
 """
 import json, sys, threading, time
 import autopilot, nuc, pilot
-from autopilot import ALIVE, BYPASS, GUARD_ALIVE, LOOPS, OVER, RODS, SLOW, STOP, TRIP, VALVE, SaveWatch, Trend, loop, written_time
+from autopilot import ALIVE, BANK_CUT, BYPASS, GUARD_ALIVE, LOOPS, Median, OVER, RODS, SLOW, STOP, TRIP, VALVE, SaveWatch, Trend, loop, written_time
 from nuc import num
 
 POLL = 0.5
 CORE_MAX, PRESSURE_MAX, WATER_MIN, RISE_MAX = 370.0, 215.0, 15000.0, 2.0  # C, bar, L, C per second
-RPM_MIN, BANK_CUT, BANK_MAX = 2950.0, 50.0, 60.0  # one bank began to fail at 62 C
+RPM_MIN, BANK_MAX = 2950.0, 60.0  # one bank began to fail at 62 C
 NO_POWER_KW = 1500.0
 SILENT = 15.0
 SPEED = ("PLAYER/speed", "NORMAL")
@@ -25,7 +25,7 @@ EXTERNAL = ("SUMINISTRO_EXTERNO_EN_DISTRIBUCION", "on")
 class Guard:
     def __init__(self, plant, log, folder, wall=time.time, threads=True):
         self.plant, self.log, self.folder, self.wall, self.threads = plant, log, folder, wall, threads
-        self.trend, self.saves = Trend(30), SaveWatch()
+        self.trend, self.saves, self.median = Trend(30), SaveWatch(), Median()
         self.now, self.last = 0.0, None
         self.bad, self.over, self.start, self.shut = 0, None, None, False
         self.jobs, self.next = {}, {}
@@ -103,7 +103,7 @@ class Guard:
         self.now += min(t - self.last, 3) * speed if self.last is not None else 0
         self.last = t
         loops = {i: loop(r, i) for i in LOOPS}
-        self.trend.add(self.now, {"core": num(r.get("CORE_TEMP"))})
+        self.trend.add(self.now, {"core": self.median.add(num(r.get("CORE_TEMP")))})
         if self.start is None:
             self.start = {"integrity": num(r.get("CORE_INTEGRITY")), "pumps": {i: x["core_pump"] for i, x in loops.items()}}
         for i, x in loops.items():  # a pump that was started later counts from then on

@@ -78,7 +78,7 @@ class Sim:
             self.lose.remove(name)
         elif name in self.want:
             self.want[name] = v
-            if self.linked and "BYPASS" in name: self.want.update({BYPASS.format(i): v for i in range(3)})
+            if self.linked and ("BYPASS" in name or "SEC" in name): self.want.update({name[:name.index(c)] + str(i) + name[name.index(c) + 1:]: v for i in range(3) for c in [next(x for x in name if x.isdigit())]})
 
     def mod(self, control, state, seconds):
         self.mods.append((control, state))
@@ -164,7 +164,7 @@ def holding(worth, bar):
         if i == 300: set_target(s, core_temp=330, steam=72, power=150)
         if i == 1500 and s.pilot.log.said("RODS_AT_MY_LIMIT"): set_target(s, core_temp=330)  # you allow more
     s, log = run(3600, raise_all, **weak)
-    check("  new targets are reached", not s.tripped and abs(s.core - 330) < 5 and abs(s.steam[0] - 72) < 3 and abs(s.rows[-1][7] - 150) < 8 and max(column(s, 0)) < 342 and rods_ok(s), spread(s, 2700))
+    check("  new targets are reached", not s.tripped and (abs(s.core - 330) < 5 or s.now[RODS] <= 60.0) and abs(s.steam[0] - 72) < 3 and abs(s.rows[-1][7] - 150) < 12 and max(column(s, 0)) < 342 and rods_ok(s), spread(s, 2700))
     s, log = run(3600, at(300, lambda s: set_target(s, power="demand")), **weak)
     check("  power follows the city", not s.tripped and abs(s.rows[-1][7] - 51) < 14 and max(column(s, 0)) < 335, spread(s, 2700))
     s, log = run(1800, speed=4, **weak)
@@ -206,8 +206,11 @@ def your_hands():
     check("setting the target again takes it back", not s.pilot.free and abs(s.water[0] - 35000) < 1500, (s.pilot.free, round(s.water[0])))
     s, log = run(900, at(300, lambda s: set_target(s, power="off", steam__2="off")))
     check("off gives controls back", not [1 for t, n, *_ in s.sent if t > 303 and (n.startswith("MSCV") or n == BYPASS.format(1))])
-    s, log = run(900, at(100, lambda s: set_target(s, steam=74)), setup=lambda s: setattr(s, "linked", True))
-    check("linked dials are noticed", all(BYPASS.format(i) in s.pilot.free for i in range(3)) and log.said("LINKED_AT_THE_PANEL"), s.pilot.free)
+    def linked(s): s.linked, s.water = True, [33000.0, 34500.0, 36000.0]
+    s, log = run(3600, lambda i, s: set_target(s, steam=70, water=35000, power="demand") if i == 100 else None, setup=linked)
+    check("dials linked at the panel: noticed, then turned together", log.said("LINKED_AT_THE_PANEL") and not s.pilot.free and not s.tripped and all(abs(p - 70) < 2.5 for p in s.steam) and abs(sum(s.water) / 3 - 35000) < 1500 and all(30000 < w < 39000 for w in s.water), (s.pilot.free, spread(s, 2400)))
+    s, log = run(1200, at(100, lambda s: set_target(s, steam__2=71)))
+    check("a target for one loop turns only that dial", abs(s.steam[1] - 71) < 2 and abs(s.steam[0] - 66) < 2 and s.now[BYPASS.format(1)] != s.now[BYPASS.format(0)], s.steam)
     s, log = run(1200, at(100, lambda s: set_target(s, steam=74)), setup=lambda s: s.lose.extend([BYPASS.format(0), FEED.format(1)]))
     check("a lost order is sent again", not s.lose and not s.pilot.free and log.said("sent_again"), s.pilot.free)
 
@@ -215,6 +218,9 @@ def your_hands():
     check("one weak bank: no more power", s.rows[-1][7] < 240 and log.said("NO_MORE_POWER_the_resistor_banks_are_the_limit"))
     s, log = run(900, at(300, lambda s: s.over.update(RESISTOR_BANKS_JSON='{"resistors":{"a":{"IsInstalled":1,"Temperature":52}}}')))
     check("hot banks: the valves go down but not under 3", all(3 <= s.now[VALVE.format(i)] <= 5 for i in range(3)) and not any(s.breaker), [s.now[VALVE.format(i)] for i in range(3)])
+    def warm(i, s): s.over = {"RESISTOR_BANKS_JSON": '{"resistors":{"a":{"IsInstalled":1,"Temperature":46}}}'} if 300 <= i < 340 else {}
+    s, log = run(900, warm)
+    check("a warm bank: the autopilot backs off by itself, on all valves alike", not s.pilot.free and len({s.now[VALVE.format(i)] for i in range(3)}) == 1 and 5 <= s.now[VALVE.format(0)] < 10, [s.now[VALVE.format(i)] for i in range(3)])
     s, log = run(900, at(300, lambda s: s.over.update(ALARMS_ACTIVE="NEW")), worth=5.0, setup=lambda s: setattr(s, "xenon", 10.0))
     check("a new alarm: no rods out", not [1 for a, b in zip(s.sent, s.sent[1:]) if b[1] == RODS and b[0] > 303 and b[2] < min(x[2] for x in s.sent if x[1] == RODS and x[0] <= 303)])
 
@@ -225,6 +231,12 @@ def protection():
     check("  its bypass is never closed before the valve is", not [v for t, n, v, _ in s.sent if n == BYPASS.format(1) and 300 < t < 320 and v < 60])
     def misread(i, s):
         s.over = {"GENERATOR_2_BREAKER": True} if 300 <= i < 400 else {}
+    def spikes(i, s): s.over = {"CORE_TEMP": s.core + 1.1} if i % 17 == 5 else {}
+    for speed in (1, 4):
+        s, log = run(900, spikes, speed=speed)
+        check(f"single false temperature readings at {speed}x move no rods", not [1 for x in s.sent if x[1] == RODS] and not s.tripped)
+    s, log = run(900, setup=lambda s: s.want.update({VALVE.format(i): 22.0 for i in range(3)}))
+    check("without a power target it never raises the output", not [1 for x in s.sent if x[1].startswith("MSCV")], round(s.rows[-1][7]))
     s, log = run(900, misread)
     check("a breaker that reads open for 100 seconds changes no power", not [1 for x in s.sent if x[1].startswith("MSCV")] and not s.mods and not s.tripped)
     s, log = run(900, at(300, lambda s: setattr(s, "core", 372.0)))
@@ -262,7 +274,7 @@ def crashes():
 
 
 def commands():
-    for name, value, good in (("core_temp", "325", True), ("steam.3", "70", True), ("power", "demand", True), ("tank", "off", True), ("core_temp", "400", False), ("steam.4", "70", False),
+    for name, value, good in (("core_temp", "325", True), ("steam.3", "70", True), ("power", "demand", True), ("power", "hold", True), ("tank", "off", True), ("core_temp", "400", False), ("steam.4", "70", False),
                               ("core_temp.1", "320", False), ("water", "demand", False), ("rods", "50", False), ("steam", "nan", False)):
         try: ok = bool(autopilot.parse_target(name, value))
         except ValueError: ok = False

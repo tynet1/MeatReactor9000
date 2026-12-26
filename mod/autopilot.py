@@ -5,6 +5,7 @@
     py -3.12 autopilot.py set core_temp 325   a new target, any time
     py -3.12 autopilot.py set steam.3 70      for one loop only
     py -3.12 autopilot.py set power demand    follows the city; a number is total MW
+    py -3.12 autopilot.py set power hold      only turns the main valves down when steam or the resistor banks need it (the start setting)
     py -3.12 autopilot.py set power off       gives those controls back to you. "set" with a value takes them again
     py -3.12 autopilot.py targets             the targets and the latest readings
     py -3.12 autopilot.py stop                hands everything back and leaves the plant as it is
@@ -13,13 +14,13 @@
     core_temp   all rods                            290 to 350 C
     steam       turbine bypass, per loop            45 to 85 bar
     water       secondary (feed) pump, per loop     30000 to 39000 L
-    power       main steam valves, loops on grid    15 to 400 MW, or demand
+    power       main steam valves, loops on grid    15 to 400 MW, demand or hold
     tank        operational ejector                 700 to 1800
 
 Without a target it holds what it finds when it starts. It doesn't start a plant: drive.py and fast.py do that.
-Move a control yourself and it lets go of that control only. Rods come out at 1x only, 0.5 at most at a time.
+Move a control yourself and it lets go of that control only. Dials that are linked at the panel, or stand alike, are turned together. Rods come out at 1x only, 0.5 at most at a time.
 """
-import collections, json, os, subprocess, sys, time, urllib.parse
+import collections, json, os, statistics, subprocess, sys, time, urllib.parse
 import nuc, pilot
 from nuc import is_true, num
 
@@ -46,7 +47,7 @@ FEED_GAIN = 1.5  # the water gains this much more than the pump brings, because 
 BYPASS_GAIN = 0.008  # bar per second for one percent. Measured 0.003 to 0.008; the strongest, so that it never overcorrects
 FURTHER_OUT = 3.0  # the rods may go this much further out than where they were when it took them
 VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
-BANK_WARM, BANK_HOT, BANK_SHARE = 40.0, 45.0, 0.4  # C to stop climbing, C to back off, and the share of the listed capacity it will use
+BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
 MARGIN = 5.0  # MW above the city's demand
 
@@ -97,6 +98,19 @@ class SaveWatch:
         if old is None or None not in (day, old_day) and day == old_day + 1 and stamp < old:  # midnight, in case the clock starts again
             return False
         return stamp < old - 1 or stamp > old + 30
+
+
+class Median:
+    """The middle of the last three readings: the core temperature sometimes reads 1 C too high once."""
+
+    def __init__(self):
+        self.last = collections.deque(maxlen=3)
+
+    def add(self, v):
+        if v is None:
+            return None
+        self.last.append(v)
+        return statistics.median(self.last)
 
 
 class Control:
@@ -191,11 +205,11 @@ def parse_target(name, value):
     base, dot, which = name.partition(".")
     if base not in RANGES or dot and (base not in PER_LOOP or which not in ("1", "2", "3")):
         raise ValueError(f"no target is called {name}. There are: {', '.join(RANGES)}, and steam.1 or water.3 for one loop")
-    if value == "off" or value == "demand" and base == "power":
+    if value == "off" or value in ("demand", "hold") and base == "power":
         return name, value
     v, (low, high) = num(value), RANGES[base]
     if v is None or not low <= v <= high:
-        raise ValueError(f"{base} goes from {low} to {high}{', or demand' if base == 'power' else ''}, or off")
+        raise ValueError(f"{base} goes from {low} to {high}{', or demand, or hold' if base == 'power' else ''}, or off")
     return name, v
 
 
@@ -207,6 +221,8 @@ class Autopilot:
         self.controls = {}
         self.targets, self.seen_targets = {}, {}
         self.free = {}  # control -> why it isn't ours
+        self.together = {}  # kind of dial -> whether all loops get the same setting
+        self.median = Median()
         self.links = {}  # control that was moved -> (when, where it was)
         self.said, self.next = {}, {}
         self.rod_step, self.rod_move, self.rod_limit = 0.1, None, None
@@ -275,10 +291,11 @@ class Autopilot:
                 for other in group:
                     c = self.controls.get(other)
                     if other != name and c and c.arrived and here is not None and abs(here - c.order) < 0.1 and abs(was - c.order) > 0.5 and abs(c.at - when) < 25:
-                        self.log.write("LINKED_AT_THE_PANEL", controls=reading, note="switch the link off at the panel, then set the target again")
-                        for n in group:
-                            if n not in self.free:
-                                self.let_go(n, "linked at the panel")
+                        self.log.write("LINKED_AT_THE_PANEL", controls=reading, note="all loops now get the same setting")
+                        self.together[kind] = True
+                        for n in group:  # they all stand where this order put them
+                            self.free.pop(n, None)
+                            self.controls.pop(n, None)
                         self.links.clear()
                         return
 
@@ -314,15 +331,17 @@ class Autopilot:
                 for control in self.governs(key):
                     self.free.pop(control, None)
                     self.controls.pop(control, None)
+                if which:  # you want them different
+                    self.together[BYPASS if base == "steam" else FEED] = False
             if base == "core_temp":
                 self.rod_limit, self.rod_move = None, None
             self.log.write("target", name=name, value=value)
         held = {"core_temp": num(r.get("CORE_TEMP")), "tank": 1250.0,
-                "power": sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000 or None}
+                "power": "hold"}
         held.update({f"{k}.{i + 1}": x[k] for i, x in loops.items() if x["running"] for k in PER_LOOP})
         for key, value in held.items():
             if key not in self.targets and value is not None:
-                self.targets[key] = round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
+                self.targets[key] = value if value == "hold" else round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
                 self.log.write("holds_what_it_found", name=key, value=self.targets[key])
 
     @staticmethod
@@ -365,7 +384,7 @@ class Autopilot:
         self.now += min(t - self.last_wall, 5) * speed if self.last_wall is not None else 0
         self.last_wall = t
         loops = {i: loop(r, i) for i in LOOPS}
-        core, tank = num(r.get("CORE_TEMP")), num(r.get("VACUUM_RETENTION_TANK_VOLUME"))
+        core, tank = self.median.add(num(r.get("CORE_TEMP"))), num(r.get("VACUUM_RETENTION_TANK_VOLUME"))
         if core is None:
             self.tell("core_temperature_missing", every=30)
             return True
@@ -377,11 +396,10 @@ class Autopilot:
             self.tell("GUARD_TRIPPED_only_water_and_tank_are_held", every=300, why=(self.folder / TRIP).read_text())
         else:
             self.rods(r, core, speed, hold_back)
-        for i, x in loops.items():
-            if x["running"]:
-                self.water(i, x)
-                if not tripped and not (x["on_grid"] and (x["rpm"] or 0) < 2950):  # a slowing turbine is the guard's: steam once turned one again
-                    self.steam(i, x)
+        running = {i: x for i, x in loops.items() if x["running"]}
+        self.dials(FEED, "feed", running, self.water)
+        if not tripped:  # a slowing turbine is the guard's: steam once turned one again
+            self.dials(BYPASS, "bypass", {i: x for i, x in running.items() if not (x["on_grid"] and (x["rpm"] or 0) < 2950)}, self.steam)
         if not tripped:
             self.power(r, loops, hold_back)
         self.tank(r, tank, loops)
@@ -419,7 +437,7 @@ class Autopilot:
             return
         if self.rod_limit is None:
             self.rod_limit = c.order - FURTHER_OUT
-        rate = self.trend.rate("core", 20)
+        rate = self.trend.rate("core", max(20, 12 * speed))
         since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
         if rate is None:
             return
@@ -442,9 +460,9 @@ class Autopilot:
         elif hold_back:
             return
         elif speed > 1:
-            if core < aim - 4:
-                self.tell("CORE_COOLS_AND_RODS_NEED_1X", core=round(core, 1), target=aim)
-                if self.live and self.ready("slow"):
+            if core < aim - 1.5:
+                self.tell("CORE_COOLS_AND_RODS_NEED_1X", every=300, core=round(core, 1), target=aim)
+                if core < aim - 3 and self.live and self.ready("slow"):
                     self.done("slow", 1200)
                     (self.folder / SLOW).write_text("the core cools, and the rods come out at 1x only")
         elif c.order - 0.02 < self.rod_limit - 1e-6:
@@ -458,42 +476,79 @@ class Autopilot:
             self.move(c, to, c.order, why)
             self.rod_move = (self.now, rate, wanted)
 
-    def steam(self, i, x):
-        aim, rate = self.target(f"steam.{i + 1}"), self.trend.rate(f"steam{i}", 30)
-        c = self.control(BYPASS.format(i), x["bypass"]) if aim is not None else None
-        if not c or rate is None or not self.ready(f"steam{i}"):
+    def dials(self, kind, reading, loops, wanted):
+        """Turns the dial of each loop, or all of them alike by the average when they are linked at the panel or stood alike at the start."""
+        group = {}
+        for i, x in loops.items():
+            c = self.control(kind.format(i), x[reading]) if self.target(f"{'steam' if kind == BYPASS else 'water'}.{i + 1}") is not None else None
+            if c:
+                group[i] = c
+        if kind == BYPASS and kind not in self.together and len(group) > 1:
+            orders = [c.order for c in group.values()]
+            self.together[kind] = max(orders) - min(orders) < 0.6
+            if self.together[kind]:
+                self.log.write("TURNED_TOGETHER", controls=reading, note="they stand alike, so they may be linked. Set steam.1 to steam.3 to have them apart")
+        if not self.together.get(kind) or len(group) < 2:
+            for i, c in group.items():
+                to = wanted(i, loops[i], c)
+                if to:
+                    self.move(c, to[0], loops[i][reading], to[1])
             return
+        asks = [(c, i, wanted(i, loops[i], c, True)) for i, c in group.items()]
+        if any(a[2] is None for a in asks) or not self.ready(kind):
+            return
+        first = asks[0][0]
+        step = sum(to - c.order for c, _, (to, _, _) in asks) / len(asks)
+        to = round(first.order) + round(step)
+        if abs(step) >= 0.6 and to != round(first.order):
+            for c, i, (_, why, _) in asks:
+                self.move(c, to, loops[i][reading], why + ", all alike")
+            self.done(kind, max(a[2][2] for a in asks))
+
+    def steam(self, i, x, c, all_alike=False):
+        """The bypass setting that loop i wants, and why. With all_alike also when nothing needs doing, and with the wait after it."""
+        aim, rate = self.target(f"steam.{i + 1}"), self.trend.rate(f"steam{i}", 30)
+        if rate is None or x["steam"] is None or not all_alike and not self.ready(f"steam{i}"):
+            return None
         off = aim - x["steam"]
         urgent = x["steam"] > max(aim + 10, 88)
         want = clamp(off / 150, -0.04, 0.04)  # bar per second
         step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
         if urgent:
             step = 5
-        elif abs(off) < 1 and abs(rate) < 0.01 or abs(step) < 0.6:
-            return
+        elif abs(off) < 1 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
+            step = 0
         to = clamp(round(c.order) + round(clamp(step, -5, 5)), 0, 100)
-        if to != round(c.order):
-            self.move(c, to, x["bypass"], f"loop {i + 1} steam {x['steam']:.1f} bar, changing {rate * 60:+.1f} a minute, target {aim:g}")
-        elif step > 0 and off < -8:
+        if to == round(c.order) and step > 0 and off < -8:
             self.tell(f"BYPASS_{i + 1}_IS_FULLY_OPEN_and_steam_is_high", steam=round(x["steam"], 1))
-        self.done(f"steam{i}", 8 if urgent else 40)
+        why, wait = f"loop {i + 1} steam {x['steam']:.1f} bar, changing {rate * 60:+.1f} a minute, target {aim:g}", 8 if urgent else 40
+        if all_alike:
+            return to, why, wait
+        if to == round(c.order):
+            return None
+        self.done(f"steam{i}", wait)
+        return to, why
 
-    def water(self, i, x):
+    def water(self, i, x, c, all_alike=False):
+        """The feed pump setting that loop i wants, like steam()."""
         aim, rate = self.target(f"water.{i + 1}"), self.trend.rate(f"water{i}", 15)
-        c = self.control(FEED.format(i), x["feed"]) if aim is not None else None
-        if not c or None in (rate, x["water"], x["feed_speed"]):
-            return
+        if None in (rate, x["water"], x["feed_speed"]):
+            return None
         if x["feed_speed"] < c.order - 8 and self.wall() - c.at > 90:
             self.tell(f"FEED_PUMP_{i + 1}_DOES_NOT_FOLLOW", ordered=c.order, speed=x["feed_speed"])
-        if not self.ready(f"water{i}") or abs(x["feed_speed"] - c.order) > 1.5:  # still on its way
-            return
+        if not all_alike and not self.ready(f"water{i}") or abs(x["feed_speed"] - c.order) > 1.5:  # still on its way
+            return None
         want = 0 if abs(aim - x["water"]) < 300 else clamp((aim - x["water"]) / 250, -6, 6)  # litres a second
         step = (want - rate) / (FEED_GAIN * (x["feed_size"] or 100) / 100)
         most = 12 if x["water"] < 28000 else 5
         to = clamp(round(c.order + clamp(step, -most, most)), 1, 100)
-        if abs(step) >= 0.6 and to != c.order:
-            self.move(c, to, x["feed"], f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}")
-            self.done(f"water{i}", 30)
+        why = f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}"
+        if all_alike:
+            return to, why, 30
+        if abs(step) < 0.6 or to == c.order:
+            return None
+        self.done(f"water{i}", 30)
+        return to, why
 
     def power(self, r, loops, hold_back):
         grid = {i for i, x in loops.items() if x["on_grid"]}
@@ -513,11 +568,20 @@ class Autopilot:
                 return
             aim = demand + MARGIN
         made = sum(x["kw"] for x in on.values()) / 1000
+        aim = made if aim == "hold" else aim
         taken, capacity = num(r.get("RES_EFFECTIVELY_DERIVED_ENERGY_MW")) or 0.0, num(r.get("RES_ABSORPTION_CAPACITY_MW")) or 0.0
         hottest = max((pilot.bank_temperatures(r.get("RESISTOR_BANKS_JSON")) or {"": 0}).values(), default=0)
         each = {i: on[i]["kw"] / 1000 / max(on[i]["valve"], 1) for i in ours}  # MW for one percent
         starving = [i for i in ours if on[i]["steam"] is not None and on[i]["bypass"] < 1 and self.target(f"steam.{i + 1}") and on[i]["steam"] < self.target(f"steam.{i + 1}") - 5 and (self.trend.rate(f"steam{i}", 30) or 0) < 0.005]
         lower = {i: c for i, c in ours.items() if round(c.order) > VALVE_LEAST}
+        if VALVE not in self.together and len(ours) > 1:  # like the bypasses
+            self.together[VALVE] = max(c.order for c in ours.values()) - min(c.order for c in ours.values()) < 0.6
+        alike = self.together.get(VALVE) and len(ours) > 1
+        if alike and len(ours) < len(on):
+            return  # one of them is still turning, or yours
+        one = 0.6 * (sum(each.values()) if alike else min(each.values()))
+        if hottest > BANK_CUT:
+            return  # the guard is turning them down now
         if hottest > BANK_HOT and lower:
             if self.ready("valve_in"):
                 self.turn(max(lower, key=lambda i: lower[i].order), -1, ours, on, f"resistor bank at {hottest:.0f} C")
@@ -529,12 +593,12 @@ class Autopilot:
                 self.done("valve_in", 15)
                 self.done("valve", 120)
         elif self.ready("valve") and self.now - self.grid_at >= 300:
-            if made - aim > 0.6 * min(each.values()) and lower:
+            if made - aim > one and lower:
                 self.turn(max(lower, key=lambda i: lower[i].order), -1, ours, on, f"{made:.0f} MW, target {aim:.0f}")
                 self.done("valve", 25)
-            elif aim - made > 0.6 * min(each.values()) and not hold_back:
+            elif aim - made > one and not hold_back:
                 i = min(ours, key=lambda i: ours[i].order)
-                if hottest > BANK_WARM or demand is None or made + each[i] - demand > max(BANK_SHARE * capacity, 0.0):
+                if hottest > BANK_WARM or demand is None or made + one / 0.6 - demand > max(BANK_SHARE * capacity, 0.0):
                     self.tell("NO_MORE_POWER_the_resistor_banks_are_the_limit", every=600, into_banks=round(taken), hottest=hottest, capacity=capacity)
                 elif on[i]["bypass"] < 1 and on[i]["steam"] < (self.target(f"steam.{i + 1}") or 0) + 1:
                     self.tell("NO_MORE_POWER_there_is_no_spare_steam", every=600, note="a higher core_temp makes more")
@@ -544,10 +608,15 @@ class Autopilot:
 
     def turn(self, i, by, ours, on, why):
         """Turns a main valve, and the bypass the other way, so that the loop still takes about as much steam."""
-        self.move(ours[i], round(ours[i].order) + by, on[i]["valve"], why)
-        b = self.controls.get(BYPASS.format(i))
-        if b and self.target(f"steam.{i + 1}") and 0 <= round(b.order) - by <= 100:
-            self.move(b, round(b.order) - by, on[i]["bypass"], f"goes with valve {i + 1}")
+        loops, to = list(ours) if self.together.get(VALVE) else [i], round(ours[i].order) + by
+        for j in loops:
+            self.move(ours[j], to, on[j]["valve"], why)
+        bypasses = {j: self.controls.get(BYPASS.format(j)) for j in loops if self.target(f"steam.{j + 1}") is not None}
+        if None in bypasses.values() or self.together.get(BYPASS) and len(loops) < len(on):
+            return  # one bypass can't be turned alone when they are linked
+        for j, b in bypasses.items():
+            if 0 <= round(b.order) - by <= 100:
+                self.move(b, round(b.order) - by, on[j]["bypass"], f"goes with valve {j + 1}")
 
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)

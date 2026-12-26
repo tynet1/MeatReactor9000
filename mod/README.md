@@ -175,20 +175,20 @@ py -3.12 autopilot.py run --live     fly the plant; its guard opens in a second 
 py -3.12 autopilot.py set steam 65   from another window, any time
 ```
 
-You set targets, and it moves the controls that govern them. Without a target it holds what it finds when it starts.
+You set targets, and it moves the controls that govern them. Without a target it holds what it finds when it starts. `power` starts as `hold`, so it never raises the output unless you ask.
 
 | Target | Moves | Range |
 |---|---|---|
 | `core_temp` | All rods | 290 to 350 °C |
 | `steam`, or `steam.1` to `steam.3` | Turbine bypass of each loop | 45 to 85 bar |
 | `water`, or `water.1` to `water.3` | Feed pump of each loop | 30,000 to 39,000 L |
-| `power` | Main steam valves of the loops on the grid | 15 to 400 MW in total, or `demand` for the city's demand plus 5 MW |
+| `power` | Main steam valves of the loops on the grid | 15 to 400 MW in total, `demand` for the city's demand plus 5 MW, or `hold`: only down, when steam or the resistor banks need it |
 | `tank` | Operational ejector | 700 to 1,800. It aims for 1,250 unless told otherwise |
 
-- **Your hands win.** Move a control and it lets go of that one, and keeps the others. `set` its target again to give it back, or `set <target> off` to take it yourself. Dials linked at the panel are noticed and given back too.
+- **Your hands win.** Move a control and it lets go of that one, and keeps the others. `set` its target again to give it back, or `set <target> off` to take it yourself. Dials that are linked at the panel, or stand alike when it starts, are turned together; a target for one loop, such as `steam.2`, separates the bypasses. Three main valves turned together move about 18 MW a step.
 - **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.1 and learns how strong they are, because that differed about a hundredfold between plants.
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
-- **At 2x and 4x** it holds everything but can't pull the rods. If the core cools too far, it asks the guard to set 1x.
+- **At 2x and 4x** it holds everything but can't pull the rods. It says so when the core is 1.5 °C under its target, and at 3 °C it asks the guard to set 1x.
 
 **The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 15,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
 
@@ -214,7 +214,7 @@ In the game, on V 2.2.26.229:
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
 | `pilot.py` | | Everything |
-| `autopilot.py`, `autoguard.py` | | Everything, against a made-up plant. Its choices were also compared with a recording of two loops |
+| `autopilot.py`, `autoguard.py` | | Everything, against a made-up plant. Its choices were also compared with a recording of two loops, and it watched a running three-loop plant for 15 minutes without sending anything |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
