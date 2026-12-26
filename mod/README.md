@@ -167,7 +167,7 @@ It runs at 4x only while the core has no fuel, and at 2x while the core is stead
 
 ### Autopilot
 
-Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. **It has not controlled the game yet.** Try it without `--live` first: it then only says what it would do.
+Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant for 20 minutes at 1x. Try it without `--live` first: it then only says what it would do.
 
 ```
 py -3.12 autopilot.py run            watch only
@@ -214,7 +214,7 @@ In the game, on V 2.2.26.229:
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
 | `pilot.py` | | Everything |
-| `autopilot.py`, `autoguard.py` | | Everything, against a made-up plant. Its choices were also compared with a recording of two loops, and it watched a running three-loop plant for 15 minutes without sending anything |
+| `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself | The rods, main valves, new targets, a guard shutdown, 2x and 4x, and the fixes made after that flight |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |

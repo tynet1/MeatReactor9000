@@ -240,6 +240,10 @@ def protection():
     s, log = run(900, jumpy)
     late = [x for x in s.sent if x[0] > 60 and x[1] != EJECTOR]
     check("a loop whose readings jump every second is left alone", len(late) < 6, len(late))
+    def flight(s): s.steam, s.water = [78.9, 80.5, 81.0], [22300.0, 23900.0, 25700.0]
+    s, log = run(3000, jumpy, setup=flight)
+    orders = [(t, n, v) for t, n, v, _ in s.sent if t > 1800]
+    check("like the first live flight, but longer: settles", not s.tripped and len(orders) < 15 and all(abs(w - 30000) < 700 for w in s.water), (len(orders), spread(s, 2400)))
     def half_written(i, s):
         if i == 300:
             read = autoguard.written_time

@@ -503,6 +503,10 @@ class Autopilot:
                 if to:
                     self.move(c, to[0], loops[i][reading], to[1])
             return
+        if kind == BYPASS:  # one setting can't meet three targets
+            aims = [self.target(f"steam.{i + 1}") for i in group]
+            if max(aims) > min(aims):
+                self.targets.update({f"steam.{i + 1}": round(sum(aims) / len(aims), 1) for i in group})
         asks = [(c, i, wanted(i, loops[i], c, True)) for i, c in group.items()]
         if any(a[2] is None for a in asks) or not self.ready(kind):
             return
@@ -525,7 +529,7 @@ class Autopilot:
         step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
         if urgent:
             step = 5
-        elif abs(off) < 1 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
+        elif abs(off) < 1.5 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
             step = 0
         to = clamp(round(c.order) + round(clamp(step, -5, 5)), 0, 100)
         if to == round(c.order) and step > 0 and off < -8:
@@ -547,7 +551,8 @@ class Autopilot:
             self.tell(f"FEED_PUMP_{i + 1}_DOES_NOT_FOLLOW", ordered=c.order, speed=x["feed_speed"])
         if not all_alike and not self.ready(f"water{i}") or abs(x["feed_speed"] - c.order) > 1.5:  # still on its way
             return None
-        want = 0 if abs(aim - x["water"]) < 300 else clamp((aim - x["water"]) / 250, -6, 6)  # litres a second
+        off = aim - x["water"]
+        want = 0 if abs(off) < 300 else clamp((off - (300 if off > 0 else -300)) / 250, -6, 6)  # litres a second
         step = (want - rate) / (FEED_GAIN * (x["feed_size"] or 100) / 100)
         most = 12 if x["water"] < 28000 else 5
         to = clamp(round(c.order + clamp(step, -most, most)), 1, 100)
