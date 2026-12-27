@@ -39,10 +39,6 @@ def rods_for(rate, temp, error=0.0):
     return 96 - ((rate + LOSS * temp - error) / GAIN - 0.44) / 3.32
 
 
-def wanted_rate(temp):
-    return drive.clamp((HOLD - temp) / 22, -1.5, FASTEST_RISE)
-
-
 def not_new(r):
     """Why this is not a new game of the kind this was built for. Empty if it is."""
     out = [f"{n} is {r.get(n)!r}" for n, ok in (
@@ -65,6 +61,9 @@ drive.Governor = Governor  # drive.py makes a new one if the breaker opens again
 
 
 class FastDriver(drive.Driver):
+    hold, fastest_rise, braking = HOLD, FASTEST_RISE, 22  # C, C per second, and how early it slows down before hold (C per C a second)
+    furthest_out, max_mw, too_hot, step_out = FURTHEST_OUT, MAX_MW, 325, 0.2
+
     def __init__(self, plant, log, folder, mod_call=drive.ModCall, wall=time.time, began=None, web=None, same=lambda: True, clock=None):
         super().__init__(plant, log, folder, mod_call, wall)
         self.clock = clock if clock is not None else wall
@@ -78,6 +77,13 @@ class FastDriver(drive.Driver):
         self.pressurizer = collections.deque(maxlen=4)
 
     # --- helpers
+
+    def period(self):
+        """Real seconds between two looks at the plant."""
+        return 1.0
+
+    def wanted_rate(self, temp):
+        return drive.clamp((self.hold - temp) / self.braking, -1.5, self.fastest_rise)
 
     def mark(self, name, **data):
         if name not in self.marks:
@@ -178,7 +184,7 @@ class FastDriver(drive.Driver):
         rate = self.rate()
         slack = 1 if self.want_speed > 1 else 0  # leaves later than it enters
         calm = (304 - 4 * slack <= temp <= 319 + 4 * slack and -0.3 - 0.1 * slack <= crit <= 0.05 + 0.05 * slack and rate is not None and abs(rate) < 0.2 + 0.1 * slack
-                and water > 32500 and rpm < 2250 and (self.v("GENERATOR_2_KW") or 0) < 1000 * (MAX_MW + 5))
+                and water > 32500 and rpm < 2250 and (self.v("GENERATOR_2_KW") or 0) < 1000 * (self.max_mw + 5))
         return 2 if calm else 1
 
     def rate(self):
@@ -271,27 +277,31 @@ class FastDriver(drive.Driver):
                 return
             self.order(name, "LOAD", False, every=15)
 
-    def heat(self, temp, rods):
-        rate, speed = self.rate(), self.v("GAME_SIM_SPEED")
-        ordered = min(nuc.banks(self.r, nuc.BANKS_ORDERED) or [self.target])
+    def learn(self, rate):
+        """Corrects the rule by what the core really does."""
         if rate is not None:
             n = len(self.seen)
             rule = GAIN * power_factor(sum(s[2] for s in self.seen) / n) - LOSS * sum(s[1] for s in self.seen) / n
             self.error += 0.08 * (drive.clamp(rate - rule, -0.8, 2.0) - self.error)
+
+    def heat(self, temp, rods):
+        rate, speed = self.rate(), self.v("GAME_SIM_SPEED")
+        ordered = min(nuc.banks(self.r, nuc.BANKS_ORDERED) or [self.target])
+        self.learn(rate)
         if speed > 1:  # no steps out; in, if this was not our doing or it gets hot
-            if speed != self.want_speed and temp < HOLD - 6 or temp > 325:
+            if speed != self.want_speed and temp < self.hold - 6 or temp > self.too_hot:
                 self.tell("RODS_IN_WHILE_FAST", speed=speed, temp=temp)
                 self.target = min(97.0, max(self.target, round(rods_for(0, temp) + 0.3, 1)))
             self.set_rods(self.target)
             return
-        want = wanted_rate(temp)
-        pos = drive.clamp(rods_for(want, temp, self.error), FURTHEST_OUT, 98.0)
+        want = self.wanted_rate(temp)
+        pos = drive.clamp(rods_for(want, temp, self.error), self.furthest_out, 98.0)
         if rate is not None and rate > want + 1:
-            pos = max(pos, ordered + 0.5)
+            pos = min(98.0, max(pos, ordered + 0.5))
         if pos > self.target + 0.08:
             self.target = round(pos, 1)
         elif pos < self.target - 0.08 and abs(rods - self.target) < 0.25:  # the last step out has arrived
-            self.target = round(max(pos, self.target - 0.2), 1)
+            self.target = round(max(pos, self.target - self.step_out), 1)
         self.set_rods(self.target)
         if self.now - self.told.get("heating", -1e9) >= 10:
             self.told["heating"] = self.now
@@ -330,7 +340,7 @@ class FastDriver(drive.Driver):
             self.mark("TURBINE_TURNS", steam=self.v("COOLANT_SEC_2_PRESSURE"), water=self.v("COOLANT_SEC_2_LIQUID_VOLUME"))
         if kw >= 1000:
             self.mark("FIRST_MEGAWATT", rpm=rpm)
-        limit = drive.clamp(now * MAX_MW * 1000 / kw, 4, 20) if kw > MAX_MW * 1000 * 0.9 else 20.0
+        limit = drive.clamp(now * self.max_mw * 1000 / kw, 4, 20) if kw > self.max_mw * 1000 * 0.9 else 20.0
         if self.online is not None or self.governing or rpm >= 2500:
             self.governor.cap = min(12.0, limit)
             super().do_turbine()
