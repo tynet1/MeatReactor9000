@@ -9,13 +9,14 @@ AutopilotPanel.dll draws the window in the game and exchanges two kinds of files
 
 It never flies by itself. It starts autopilot.py in its own window, which goes on if this one is closed, and which checks the plant first.
 It starts the hot startup, hot.py, in the same way. That one keeps its files in the folder hot-run: status.json (t, state, say, need, recent),
-last (how it ended), tripped (why its guard shut the plant down) and stop (written here). It hands the plant to autopilot.py by itself.
+last (how it ended), guard-tripped (why its guard shut the plant down) and stop (written here). It hands the plant to autopilot.py by itself.
 """
 import os, subprocess, sys, time
 import autopilot, nuc
 from autopilot import ALIVE, FOLDER, GUARD_ALIVE, LAST, STATUS, STOP, TRIP, WATCHING, read_json, written_time
 
 HOT, HOT_FOLDER = nuc.ROOT / "hot.py", nuc.ROOT / "hot-run"
+HOT_TRIP = "guard-tripped"
 BOX = nuc.GAME_DIR / "BepInEx" / "AutopilotPanel"
 OLD = 10  # seconds after which a command no longer counts
 FRESH = 15
@@ -83,7 +84,7 @@ class Panel:
         return "starting" if self.wall() - self.starting < 25 and not self.text(LAST) else "off"
 
     def tripped(self):
-        return self.text(TRIP) or self.text(TRIP, self.hot)
+        return self.text(TRIP) or self.text(HOT_TRIP, self.hot)
 
     # --- what the player asks
 
@@ -110,8 +111,8 @@ class Panel:
                 (self.folder / STOP).touch()
                 return "Stopping. The plant keeps its last settings"
             if choice == "clear" and mode == "off":
-                for folder in (self.folder, self.hot):
-                    (folder / TRIP).unlink(missing_ok=True)
+                (self.folder / TRIP).unlink(missing_ok=True)
+                (self.hot / HOT_TRIP).unlink(missing_ok=True)
                 return "Cleared. You can start it again"
             if choice in ("fly", "watch") and mode == "off":
                 for folder in (self.folder, self.hot):
@@ -150,7 +151,7 @@ class Panel:
         busy = mode in ("flying", "watching")
         head = {"flying": "FLYING", "watching": "WATCHING, sends nothing", "starting": "Starting", "stopping": "Stopping", "off": "Off", "startup": f"HOT STARTUP: {startup.get('say') or 'running'}",
                 "guard": "THE AUTOPILOT STOPPED BY ITSELF. Its guard still watches"}[mode]
-        if trip:
+        if trip and startup.get("state") != "stopping":  # a stop you asked for also goes through the guard
             head = f"THE GUARD SHUT THE PLANT DOWN: {trip}"
         elif mode == "off" and (self.text(LAST) or self.text(LAST, self.hot)):
             head = f"Off: {self.text(LAST) or 'startup: ' + self.text(LAST, self.hot)}"
@@ -170,7 +171,7 @@ class Panel:
             out.append(f"row=hot|Hot startup|{clean(startup.get('state') or 'running')}||go on,stop|0")
             out += [f"note={clean(x)}" for x in (startup.get("recent") or [])[-5:]]
         elif mode == "off" and not trip and self.can_start_hot():
-            out.append("row=hot|Hot startup|||no,fly|0")
+            out.append("row=hot|Hot startup|new Sandbox game only||no,fly|0")
         if busy and status:
             loops = list((status.get("loops") or {}).values())
             each = lambda k, f: " / ".join(f.format(x[k]) if x.get(k) is not None else "?" for x in loops)

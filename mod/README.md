@@ -217,7 +217,7 @@ You set targets, and it moves the controls that govern them. Without a target it
 2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
 3. Press **F7**. Up and Down pick a line, Left and Right change it, Enter sends it, and Delete makes that line's controls yours. Flying needs a second Enter.
 
-**Hot startup:** if `hot.py` is in the same folder, the panel has a line for it while the autopilot is off. Turn it to `fly` and press Enter twice. The line at the top shows how it goes and what it needs. `stop` ends it. The panel only starts and stops it; `hot.py` checks the plant and hands it to the autopilot by itself.
+**Hot startup:** if `hot.py` is in the same folder, the panel has a line for it while the autopilot is off. It is for a new Sandbox game only. Turn it to `fly` and press Enter twice. The line at the top shows how it goes and what it needs. `stop` puts the rods in, and it stays until the core has cooled. The panel only starts and stops it; `hot.py` checks the plant and hands it to the autopilot by itself.
 
 While the panel is closed and the autopilot runs, a line at the top of the screen shows it. The autopilot and its guard run in windows of their own, so they go on if the game's panel or its helper stops. The key, the text size and the status line are in `BepInEx\config\local.autopilotpanel.cfg`.
 
