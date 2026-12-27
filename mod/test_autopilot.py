@@ -242,6 +242,35 @@ def your_hands():
     check("a new alarm: no rods out", not [1 for a, b in zip(s.sent, s.sent[1:]) if b[1] == RODS and b[0] > 303 and b[2] < min(x[2] for x in s.sent if x[1] == RODS and x[0] <= 303)])
 
 
+def power_against_efficiency():
+    """In the game a power target of 100 set just before efficiency took it from 22 to 8 %."""
+    def steamy(s):
+        for i in range(3):
+            s.now[VALVE.format(i)] = s.want[VALVE.format(i)] = 22.0
+            s.now[BYPASS.format(i)] = s.want[BYPASS.format(i)] = 50.0
+    def before(i, s):
+        if i == 300: set_target(s, power=100)
+        if i == 303: set_target(s, efficiency=35)
+    s, log = run(3000, before, setup=steamy)
+    check("a lower power target from before gives way to efficiency", s.rows[-1][7] > 350 and "power" in s.pilot.changed() and s.pilot.efficiency_now > 9, (round(s.rows[-1][7]), s.pilot.efficiency_now))
+    needs = []
+    def after(i, s):
+        if i == 300: set_target(s, efficiency=35)
+        if i == 400: set_target(s, power=150)
+        needs.append(s.pilot.need)
+    s, log = run(3000, after, setup=steamy)
+    check("  one from afterwards counts, and it says what that costs", s.rows[-1][7] < 190 and any("power target of 150" in str(n) for n in needs), round(s.rows[-1][7]))
+    needs = []
+    def alarm(i, s):
+        if i == 300: set_target(s, efficiency=35)
+        if i == 400: s.over.update(ALARMS_ACTIVE="NEW")
+        needs.append(s.pilot.need)
+    s, log = run(500, alarm, setup=steamy)
+    check("  it says when an alarm holds efficiency back", "efficiency waits: alarm" in str(needs[-1]), needs[-1])
+    s, log = run(100, setup=lambda s: (setattr(s, "pump_size", 4500), s.now.update({PUMP.format(1): 9.0}), s.want.update({PUMP.format(1): 9.0})))
+    check("  and warns of a core pump that runs too slowly", "core pump 2 runs too slowly" in str(s.pilot.need), s.pilot.need)
+
+
 def a_loop_joins():
     """Loop 1 comes onto the grid by hand while the other two are flown alike."""
     for lower in (True, False):
@@ -421,7 +450,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
