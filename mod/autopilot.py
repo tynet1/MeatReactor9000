@@ -55,6 +55,7 @@ VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
 HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
+FLOW_ALARM = 450  # core flow of one loop below which the game asked for a scram: 405 brought the alarm, 450 did not
 FLOW_MOST = 1200  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
 STEAM_MOST, CORE_LEAST = 78, 300  # how far an efficiency target raises the steam targets, and lowers the core's
@@ -690,6 +691,9 @@ class Autopilot:
                 self.done("valve", 120)
         elif self.ready("valve") and self.now - self.grid_at >= 300:
             if made - aim > one and lower:
+                warm = self.target("core_temp")
+                if warm is not None and self.trend.rows[-1][1]["core"] > warm + 2 and (self.trend.rate("core", 30) or 0) > 0.005:
+                    return  # less steam taken warms the core further, so the rods go first
                 self.turn(max(lower, key=lambda i: lower[i].order), -1, ours, on, f"{made:.0f} MW, target {aim:.0f}")
                 self.done("valve", 25)
             elif aim - made > one and not hold_back:
@@ -737,6 +741,9 @@ class Autopilot:
                 self.done("rescue", 10)
             if back:
                 return
+        starved = [i + 1 for i, x in loops.items() if 1 <= (x["core_pump_order"] or 0) and x["core_pump_order"] * (x["core_pump_size"] or 1000) / 100 < FLOW_ALARM]
+        if starved:
+            self.need = self.need or f"core pump {', '.join(map(str, starved))} runs too slowly. The game may ask for a scram"
         steps, wait = {}, 20
         for i, c in ours.items():
             edge = self.full_flow(loops[i])
@@ -775,6 +782,19 @@ class Autopilot:
         goal = self.target("efficiency")
         if goal is not None and self.stuck and (self.efficiency_now or 0) < goal:
             self.need = self.need or self.stuck
+        power = self.targets.get("power")
+        asked = power if isinstance(power, (int, float)) else (num(r.get("POWER_DEMAND_MW")) or 0) + MARGIN if power == "demand" else None
+        if goal is not None and (self.efficiency_now or goal) < goal:
+            if hold_back:
+                self.need = self.need or f"efficiency waits: {hold_back}"
+            # Less power means closing the main valves, and their steam then goes through the bypasses: it once took efficiency from 22 to 8 %.
+            if asked is not None and made > asked + 10:
+                if "power" in self.fixed:
+                    self.need = self.need or f"your power target of {asked:.0f} MW lowers the efficiency. Raise it, or set efficiency off and on again"
+                else:
+                    self.targets["power"] = round(min(made, RANGES["power"][1]))
+                    self.log.write("efficiency_keeps_the_power", target=self.targets["power"], instead_of=power)
+                    self.recent.append(f"Efficiency keeps the power at {self.targets['power']}")
         if goal is None or self.efficiency_now is None or self.efficiency_now >= goal or not self.ready("efficiency"):
             return
         aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
