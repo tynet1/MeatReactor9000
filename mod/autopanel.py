@@ -159,6 +159,8 @@ class Panel:
             head += ", but it has no readings now (paused?)"
         elif mode == "flying" and status.get("need"):
             head += f". Needs you: {status['need']}"
+        elif mode == "flying" and status.get("doing"):
+            head += f". Efficiency {status.get('efficiency') or 0:g} of {(status.get('targets') or {}).get('efficiency')}: {status['doing']}"
         elif startup.get("need"):
             head += f". Needs you: {startup['need']}"
         out = ["version=1", f"mode={mode}", f"head={clean(head)}"]

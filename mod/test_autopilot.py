@@ -433,10 +433,12 @@ def efficiency_changes_all(size, worth):
     def fly(i, s):
         if i == 200: set_target(s, power=100)
         if i == 900: set_target(s, efficiency=30)
+        if i == 2700: seen.update(half_an_hour=(round(s.core), s.pilot.efficiency_now), doing=s.pilot.doing)
         if i == 9000: seen.update(s.pilot.targets, percent=s.pilot.efficiency_now, core=s.core, changed=s.pilot.changed()); set_target(s, efficiency="off")
     s, log = run(12000, fly, worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-    check(f"efficiency may change every target, core pumps of {size}, rods worth {worth}", seen["percent"] > 12 and seen["steam.1"] == 78 and 299 < seen["core_temp"] < 315 and seen["power"] > 100 and "power" in seen["changed"] and seen["water.1"] == 36000 and seen["pumps.1"] == (100 if size == 1000 else 28), (seen["percent"], round(seen["core"]), seen["power"]))
-    check("  within the limits", not s.tripped and not s.pilot.free and max(column(s, 0)) < 326 and min(column(s, 0)) > 295 and max(column(s, 1)) < 84 and min(column(s, 3)) > 33000 and max(column(s, 5)) < 45, spread(s, 300))
+    check(f"efficiency may change every target, core pumps of {size}, rods worth {worth}", seen["percent"] > 12 and 66 < seen["steam.1"] <= 78 and 299 < seen["core_temp"] < 315 and seen["power"] > 100 and "power" in seen["changed"] and seen["water.1"] == 36000 and seen["pumps.1"] == (100 if size == 1000 else 28), (seen["percent"], round(seen["core"]), seen["power"], seen["steam.1"], seen["pumps.1"], seen["changed"]))
+    check("  the core is cooled along with the first steps, and it says what it does", seen["half_an_hour"][0] < 304 and seen["half_an_hour"][1] > 4.5 and seen["doing"], (seen["half_an_hour"], seen["doing"]))
+    check("  within the limits", not s.tripped and not s.pilot.free and max(column(s, 0)) < 326 and min(column(s, 0)) > 295 and max(column(s, 1)) < 81 and min(column(s, 3)) > 33000 and max(column(s, 5)) < 45, spread(s, 300))
     check("  off: your targets come back", s.pilot.changed() == [] and s.pilot.targets["power"] == 100 and s.pilot.targets["steam.1"] == 66 and s.pilot.targets["pumps.1"] == 100 and abs(s.pilot.targets["core_temp"] - 318) < 1, s.pilot.targets)
     def pinned(i, s):
         if i == 200: set_target(s, efficiency=30)

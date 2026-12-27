@@ -38,6 +38,8 @@ with tempfile.TemporaryDirectory() as d:
     (folder / WATCHING).unlink(); now(ALIVE); status()
     status(need="go to 1x. The core is below its target")
     check("  what it needs from you is in the line at the top", "FLYING. Needs you: go to 1x" in head(), head())
+    status(doing="cooling the core, next 317 C", efficiency=9.1, targets={**STATE["targets"], "efficiency": 30})
+    check("  and what it does for the efficiency", "FLYING. Efficiency 9.1 of 30: cooling the core, next 317 C" in head(), head())
     status()
     check("flying: every target has its row", "FLYING" in head() and all(row(k) for k in autopanel.CHOICES) and row("run")[4] == "stop")
     r = row("steam")
