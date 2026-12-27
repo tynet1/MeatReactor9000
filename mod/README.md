@@ -167,6 +167,16 @@ It runs at 4x only while the core has no fuel, and at 2x while the core is stead
 
 `power.py 40 --live` takes over from `drive.py`, so don't run both. It also needs the guard.
 
+### 1× cold-start benchmark
+
+Use a fixed cold Sandbox save on the Windows game PC with only loop 3 complete, three fuel blocks still unloaded, and all breakers open. Back up the starting save and restore the same copy for each attempt. Use the exact XML filename from the game's `Player.log` in the command below. Set the saved game to 1× and arrange for a single pilot as described in [CHATGPT.md](CHATGPT.md).
+
+1. At the main menu, start `py -3.12 fastguard.py --live` in one terminal.
+2. In another terminal, run `py -3.12 fast.py --live --benchmark-save YOUR_SAVE.xml`, then load that save in the game. The driver starts the webserver if needed and checks the cold plant before startup.
+3. Leave the controls alone. In `fast-run/fast-log-*.jsonl`, `FIRST_MEGAWATT` and `BREAKER_CLOSED` give the elapsed times. `BENCHMARK_PASSED` records the five-minute hold result. On a pass both scripts finish with the game running at its last settings. The startup driver controls the hold.
+
+For another attempt, remove `fast-run/guard-stop` after the guard has exited. If a run fails, check both logs and the game before rearming. See the [benchmark protocol](../BENCHMARKS.md) for the scoring details. This mode has been tested against the offline game model.
+
 ### Autopilot
 
 Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant twice. Try it without `--live` first: it then only says what it would do.
