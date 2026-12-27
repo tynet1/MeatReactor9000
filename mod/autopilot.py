@@ -534,6 +534,9 @@ class Autopilot:
             # Larger only after two weak ones: the core's answer to a step was still growing after 45 seconds.
             self.rod_step = clamp(self.rod_step * (1.5 if self.weak == 2 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
             self.weak %= 2
+            if did < 0.5 and aim - core > 3 and abs(rate) < 0.015 and self.rod_step < 0.2:
+                # Far below its target and standing still: steps of 0.05 once did nothing for minutes, until the player pulled the rods out too far.
+                self.rod_step, self.weak = min(0.2, self.rod_step * 2), 0
             self.rod_move = (*self.rod_move[:2], 0, self.rod_move[3])
         off = want - rate
         if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01:

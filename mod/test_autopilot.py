@@ -223,6 +223,12 @@ def your_hands():
     s, log = run(900, out)
     first = next((c for c, n in needs if n and "rods are yours" in n), None)
     check("  pulled out so far that the core heats up: it says so early", first is not None and first < 330 and not any(n for _, n in needs[:300]), (first, round(max(c for c, _ in needs))))
+    s, log = run(300, lambda i, s: set_target(s, core_temp=320) if i == 10 else None, setup=lambda s: s.over.update(CORE_TEMP=298.0))
+    moves = [v for _, n, v, *_ in s.sent if n == RODS]
+    check("a core that stands still far below its target: the rods come out 0.05, 0.1, then 0.2 at a time", [round(a - b, 2) for a, b in zip([66.0] + moves, moves)][:4] == [0.05, 0.1, 0.2, 0.2], moves)
+    s, log = run(60, setup=lambda s: s.over.update(RESISTOR_BANKS_JSON='{"resistors":{"a":{"IsInstalled":1,"Temperature":82}}}'))
+    first = [(n, v) for t, n, v, *_ in s.sent if t < 3 and n.startswith("MSCV")]
+    check("a bank at 82 C when it starts: a main valve goes to the least at once, and all are off the grid soon", s.tripped and first and first[0][1] == 3 and all(s.breaker), first)
     def twice(i, s):
         if i == 300: s.want.update({FEED.format(0): 70.0})
         if i == 600: set_target(s, water__1=35000)
