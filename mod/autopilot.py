@@ -17,7 +17,7 @@
     power       main steam valves, loops on grid    15 to 400 MW, demand or hold
     tank        operational ejector                 700 to 1800
     pumps       core (primary) pump, per loop       15 to 100 %, in slow steps at 1x
-    efficiency  bypasses and core pumps             3 to 35 %, or off (the start setting). Electric power for the reactor's heat, see README.md
+    efficiency  all of them but the water and tank  3 to 35 %, or off (the start setting). Electric power for the reactor's heat, see README.md
 
 Without a target it holds what it finds when it starts. It doesn't start a plant: drive.py and fast.py do that.
 Move a control yourself and it lets go of that control only. Dials that are linked at the panel, or stand alike, are turned together. Rods come out at 1x only, 0.5 at most at a time.
@@ -58,6 +58,7 @@ HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two rea
 FLOW_MOST, FLOW_LEAST = 1200, 500  # core flow of one loop: three pumps of 4,500 bring 3,600, so more than this may do nothing (a guess); and the least an efficiency target leaves
 PUMP_LEAST = 60  # percent: the slowest an efficiency target runs a core pump, until somebody has measured what slower ones do
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
+STEAM_MOST, CORE_LEAST = 78, 300  # how far an efficiency target raises the steam targets, and lowers the core's
 STEAM_ROOM = 3.0  # bar above the steam target that it lets the pressure rise
 MARGIN = 5.0  # MW above the city's demand
 
@@ -253,6 +254,8 @@ class Autopilot:
         self.guard_seen = wall()
         self.core_pumps = None
         self.efficiency_now = None
+        self.before = None  # your targets from before an efficiency target changed them
+        self.fixed = set()  # the ones you set since, which it leaves alone
         self.slowed = {}  # loop -> when an efficiency target last slowed its core pump, and how often without room for its bypass to close
         self.grid, self.grid_at = None, 0.0
         self.ended = None
@@ -355,8 +358,13 @@ class Autopilot:
                 continue
             base, _, which = name.partition(".")
             keys = [name] if which else [f"{base}.{i + 1}" for i in LOOPS] if base in PER_LOOP else [base]
+            if base == "efficiency":
+                self.take_over(value)
             for key in keys:
                 self.targets[key] = value
+                if self.before is not None and base != "efficiency":
+                    self.fixed.add(key)
+                    self.before[key] = value
                 for control in self.governs(key):
                     self.free.pop(control, None)
                     self.controls.pop(control, None)
@@ -376,6 +384,22 @@ class Autopilot:
             if key not in self.targets and value is not None:
                 self.targets[key] = value if value in ("hold", "off") else round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
                 self.log.write("holds_what_it_found", name=key, value=self.targets[key])
+
+    def take_over(self, value):
+        """An efficiency target may change the others. Switched off, it puts yours back."""
+        if value != "off" and self.before is None:
+            self.before = {k: v for k, v in self.targets.items() if k != "efficiency"}
+        elif value == "off" and self.before is not None:
+            back = {k: v for k, v in self.before.items() if self.targets.get(k) != v}
+            self.targets.update(back)
+            self.before = None
+            self.fixed.clear()
+            if back:
+                self.log.write("your_targets_are_back", **{k.replace(".", "_"): v for k, v in back.items()})
+
+    def changed(self):
+        """The targets that differ from yours because of the efficiency target."""
+        return [k for k, v in (self.before or {}).items() if self.targets.get(k) != v]
 
     @staticmethod
     def governs(key):
@@ -711,7 +735,7 @@ class Autopilot:
         """Electric power for the reactor's heat, in percent, and one step towards its target.
 
         Steam that goes past the turbines makes heat and no power. So it closes the bypasses, as far as the steam pressure allows, and the rods
-        go in to hold the core. Once the pressure is at its limit, a slower core pump brings that loop less heat. The turbines keep their steam."""
+        go in to hold the core. Once the pressure is at its limit, a slower core pump brings that loop less heat. After that it changes other targets."""
         steam = sum(x["evaporated"] or 0 for x in loops.values())
         made = sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000
         self.efficiency_now = round(min(100 * made / (HEAT * steam), 99.0), 1) if steam > 1 else None
@@ -747,6 +771,8 @@ class Autopilot:
             if c.order <= BYPASS_LEAST or over[i] < STEAM_ROOM or not pump or not pump.arrived or self.target(f"pumps.{i + 1}") is None:
                 continue
             size = x["core_pump_size"] or 1000
+            if f"pumps.{i + 1}" in self.fixed:
+                continue
             if abs(pump.order - self.target(f"pumps.{i + 1}")) > 0.6 or pump.order <= self.slowest_pump(size):
                 continue
             if pump.order * size / 100 > FLOW_MOST * 1.05:  # down to where the flow starts to change
@@ -770,7 +796,29 @@ class Autopilot:
             self.log.write("efficiency_slows_core_pumps", loops=[i + 1 for i in slow], efficiency=self.efficiency_now, target=goal)
             self.done("efficiency", 45)
         elif all(c.order <= BYPASS_LEAST or over[i] >= STEAM_ROOM and self.now - self.slowed.get(i, (-1e9,))[0] >= 90 for i, c in ours.items()):
-            self.tell("NO_MORE_EFFICIENCY_this_way", every=900, now=self.efficiency_now, target=goal, note="more power makes more of it, or a lower core_temp")
+            self.widen(core, made, goal, [i for i, c in ours.items() if c.order > BYPASS_LEAST])
+
+    def widen(self, core, made, goal, spilling):
+        """Changes one more target a little, in the order that costs the plant least: steam pressure, core temperature, then power."""
+        def change(keys, to, wait):
+            self.log.write("efficiency_changes_a_target", names=keys, to=to, efficiency=self.efficiency_now, target=goal)
+            self.recent.append(f"Efficiency sets {keys[0].partition('.')[0].replace('_', ' ')} to {to:g}")
+            self.targets.update(dict.fromkeys(keys, to))
+            self.done("efficiency", wait)
+        steam = [f"steam.{i + 1}" for i in spilling if f"steam.{i + 1}" not in self.fixed and self.targets[f"steam.{i + 1}"] < STEAM_MOST]
+        if steam:
+            return change(steam, min(STEAM_MOST, round(min(self.targets[k] for k in steam)) + 1), 60)
+        aim = self.target("core_temp")
+        if spilling and "core_temp" not in self.fixed and aim > CORE_LEAST:
+            if abs(core - aim) < 1.5:  # one degree after the other
+                change(["core_temp"], max(CORE_LEAST, round(aim) - 1), 90)
+            return
+        power = self.targets.get("power")
+        if "power" not in self.fixed and power not in (None, "off"):
+            now = power if isinstance(power, (int, float)) else made
+            if made > now - 15 and now < RANGES["power"][1]:  # it has followed so far
+                return change(["power"], min(RANGES["power"][1], round(now + 10)), 90)
+        self.tell("NO_MORE_EFFICIENCY_within_the_limits", every=900, now=self.efficiency_now, target=goal, yours=sorted(self.fixed))
 
     @staticmethod
     def slowest_pump(size):
@@ -802,7 +850,7 @@ class Autopilot:
         if self.wall() - self.said.get("state", -1e9) >= 30:
             self.said["state"] = self.wall()
             self.log.write("state", **state)
-        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, "need": self.need, "recent": list(self.recent), **state})
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "changed": self.changed(), "yours": self.free, "need": self.need, "recent": list(self.recent), **state})
 
 
 def plain(name):

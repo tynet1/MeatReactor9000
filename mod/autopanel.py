@@ -139,6 +139,8 @@ class Panel:
                 if not targets:
                     continue
                 shown = "off" if name == "efficiency" and targets == ["off"] else "yours" if targets == ["off"] or controls and len(yours) == len(controls) else " / ".join(t if isinstance(t, str) else f"{t:g}" for t in targets)
+                if set(keys) & set(status.get("changed", [])):
+                    shown += " (auto)"
                 if yours and shown != "yours":
                     shown += " (some yours)"
                 values = [x[k] for x in loops for k in ["core_pump_order" if name == "pumps" else name] if x.get(k) is not None] if name in autopilot.PER_LOOP else []
