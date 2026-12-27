@@ -257,6 +257,7 @@ class Autopilot:
         self.before = None  # your targets from before an efficiency target changed them
         self.fixed = set()  # the ones you set since, which it leaves alone
         self.stuck = None  # why efficiency can't rise further
+        self.doing = None  # what it does for an efficiency target, for the line in the game
         self.at_edge = self.past_edge = False  # core pumps: waits where the flow starts to fall; you asked for less anyway
         self.grid, self.grid_at = None, 0.0
         self.ended = None
@@ -615,7 +616,7 @@ class Autopilot:
         step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
         if urgent:
             step = 5
-        elif self.target("efficiency") and step > 0 and off > -2 * STEAM_ROOM:
+        elif self.target("efficiency") and step > 0 and off > -2 * STEAM_ROOM and x["steam"] < max(aim, STEAM_MOST) + 4:
             step = 0  # efficiency() is closing them
         elif abs(off) < 1.5 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
             step = 0
@@ -801,8 +802,15 @@ class Autopilot:
                     self.targets["power"] = round(min(made, RANGES["power"][1]))
                     self.log.write("efficiency_keeps_the_power", target=self.targets["power"], instead_of=power)
                     self.recent.append(f"Efficiency keeps the power at {self.targets['power']}")
-        if goal is None or self.efficiency_now is None or self.efficiency_now >= goal or not self.ready("efficiency"):
+        if goal is None or self.efficiency_now is None:
+            self.doing = None
             return
+        if self.efficiency_now >= goal:
+            self.doing = "it is there"
+            return
+        if not self.ready("efficiency"):
+            return
+        self.doing = "waiting for the core and the steam to settle"
         aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
         if aim is None or RODS in self.free:
             self.need = self.need or "give the autopilot the core temperature too. Efficiency needs the rods"
@@ -810,7 +818,7 @@ class Autopilot:
         if speed > 1:
             self.need = self.need or "go to 1x. Efficiency changes at 1x only"
             return
-        if rate is None or hold_back or core > aim + 2 or abs(rate) > 0.04:
+        if rate is None or hold_back or core > aim + 2 or not -0.06 < rate < 0.04:
             return  # the rods come first
         ours = {i: self.controls.get(BYPASS.format(i)) for i in loops if self.target(f"steam.{i + 1}") is not None}
         ours = {i: c for i, c in ours.items() if c and c.arrived and loops[i]["steam"] is not None}
@@ -818,13 +826,20 @@ class Autopilot:
         linked = self.together.get(BYPASS) and len(ours) > 1
         if linked:
             over = dict.fromkeys(ours, max(over.values()))
-        close = [i for i, c in ours.items() if c.order > BYPASS_LEAST and over[i] < STEAM_ROOM and (self.trend.rate(f"steam{i}", 30) or 0) < 0.03]
+        high = {i: over[i] >= STEAM_ROOM or loops[i]["steam"] > max(self.target(f"steam.{i + 1}"), STEAM_MOST) + 1 for i in ours}
+        if linked:
+            high = dict.fromkeys(ours, any(high.values()))
+        cooler = self.cool_down(core, aim, goal) if any(c.order > BYPASS_LEAST + 5 for c in ours.values()) else None
+        close = [i for i, c in ours.items() if c.order > BYPASS_LEAST and not high[i] and (self.trend.rate(f"steam{i}", 30) or 0) < 0.03]
         if close:
             for i in close:
                 c = ours[i]
                 self.move(c, max(round(c.order) - (2 if c.order > 20 else 1), BYPASS_LEAST), loops[i]["bypass"], f"efficiency {self.efficiency_now:g} %, target {goal:g}")
             self.done("efficiency", 45)
+            self.doing = "closing the bypasses" + (" and cooling the core" if cooler else "")
             return
+        if cooler:
+            self.doing = f"cooling the core, next {cooler:g} C"
         slow = {}
         for i, c in ours.items():  # slower pumps save a little power, so down to where the flow would start to fall
             pump, key, edge = self.controls.get(PUMP.format(i)), f"pumps.{i + 1}", self.full_flow(loops[i])
@@ -834,13 +849,27 @@ class Autopilot:
             self.targets.update(slow)
             self.log.write("efficiency_slows_core_pumps", **{k.replace(".", "_"): v for k, v in slow.items()}, efficiency=self.efficiency_now, target=goal)
             self.done("efficiency", 45)
-        elif all(c.order <= BYPASS_LEAST or over[i] >= STEAM_ROOM for i, c in ours.items()):
+            self.doing = "slowing the core pumps"
+        elif all(c.order <= BYPASS_LEAST or high[i] for i, c in ours.items()):
             self.widen(core, made, goal, [i for i, c in ours.items() if c.order > BYPASS_LEAST])
+
+    def cool_down(self, core, aim, goal):
+        """A cooler core makes less heat. While much steam still goes past the turbines, its target falls along with the other steps. Returns the target if it is on its way."""
+        if "core_temp" in self.fixed or aim <= CORE_LEAST:
+            return None
+        if self.ready("cooler") and abs(core - aim) < 2:
+            aim = max(CORE_LEAST, round(aim) - 2)
+            self.targets["core_temp"] = aim
+            self.log.write("efficiency_changes_a_target", names=["core_temp"], to=aim, efficiency=self.efficiency_now, target=goal)
+            self.recent.append(f"Efficiency sets core temp to {aim:g}")
+            self.done("cooler", 60)
+        return aim
 
     def widen(self, core, made, goal, spilling):
         """Changes one more target a little, in the order that costs the plant least: steam pressure, core temperature, then power."""
         def change(keys, to, wait):
             self.log.write("efficiency_changes_a_target", names=keys, to=to, efficiency=self.efficiency_now, target=goal)
+            self.doing = {"steam": "letting the steam pressure rise", "core_temp": f"cooling the core, next {to:g} C", "power": f"raising the power, next {to:g} MW"}[keys[0].partition(".")[0]]
             self.recent.append(f"Efficiency sets {keys[0].partition('.')[0].replace('_', ' ')} to {to:g}")
             self.targets.update(dict.fromkeys(keys, to))
             self.done("efficiency", wait)
@@ -891,7 +920,7 @@ class Autopilot:
         if self.wall() - self.said.get("state", -1e9) >= 30:
             self.said["state"] = self.wall()
             self.log.write("state", **state)
-        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "changed": self.changed(), "yours": self.free, "need": self.need, "recent": list(self.recent), **state})
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "changed": self.changed(), "yours": self.free, "need": self.need, "doing": self.doing, "recent": list(self.recent), **state})
 
 
 def plain(name):
