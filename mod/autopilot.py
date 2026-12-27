@@ -244,6 +244,7 @@ class Autopilot:
         self.links = {}  # control that was moved -> (when, where it was)
         self.said, self.next = {}, {}
         self.rod_step, self.rod_move, self.rod_limit = 0.05, None, None  # small until it has seen what a step does
+        self.weak = 0  # rod steps in a row that did little
         self.need = None  # what the player has to do, shown in the game
         self.shove, self.shoved_at, self.shoved_rate = 0.0, -1e9, 0.0
         self.no_rods_out_until = 0.0
@@ -498,7 +499,10 @@ class Autopilot:
         want = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
         if self.live and self.rod_move and self.rod_move[2]:  # what did the last step do?
             did = (rate - self.rod_move[1]) / self.rod_move[2]
-            self.rod_step = clamp(self.rod_step * (1.5 if did < 0.5 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
+            self.weak = self.weak + 1 if did < 0.5 else 0
+            # Larger only after two weak ones: the core's answer to a step was still growing after 45 seconds.
+            self.rod_step = clamp(self.rod_step * (1.5 if self.weak == 2 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
+            self.weak %= 2
             self.rod_move = (*self.rod_move[:2], 0, self.rod_move[3])
         off = want - rate
         if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01:

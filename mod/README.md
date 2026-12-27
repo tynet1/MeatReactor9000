@@ -200,7 +200,7 @@ You set targets, and it moves the controls that govern them. Without a target it
 
 **When it stops:** `autopilot.py stop` sends nothing more and leaves the plant at its last settings. If the autopilot crashes, the guard goes to 1x and keeps watching until you move a control. If the game closes, reading simply fails, and if another save is loaded both end without sending anything. If the guard dies, the autopilot ends. After a trip, delete `autopilot/tripped` before the next run.
 
-**In the game:** `AutopilotPanel.dll` adds a window for all of this. 
+**In the game:** `AutopilotPanel.dll` adds a window for all of this.
 
 1. Install the plugin as above. Keep `autopanel.py`, `autopilot.py`, `autoguard.py`, `nuc.py`, `pilot.py` and `start-autopilot.cmd` in one folder.
 2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
