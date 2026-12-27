@@ -256,6 +256,7 @@ class Autopilot:
         self.efficiency_now = None
         self.before = None  # your targets from before an efficiency target changed them
         self.fixed = set()  # the ones you set since, which it leaves alone
+        self.stuck = None  # why efficiency can't rise further
         self.slowed = {}  # loop -> when an efficiency target last slowed its core pump, and how often without room for its bypass to close
         self.grid, self.grid_at = None, 0.0
         self.ended = None
@@ -351,6 +352,7 @@ class Autopilot:
             if not isinstance(row, dict) or self.seen_targets.get(name) == row:
                 continue
             self.seen_targets[name] = row
+            self.stuck = None
             try:
                 name, value = parse_target(name, row.get("value"))
             except ValueError as e:
@@ -740,6 +742,8 @@ class Autopilot:
         made = sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000
         self.efficiency_now = round(min(100 * made / (HEAT * steam), 99.0), 1) if steam > 1 else None
         goal = self.target("efficiency")
+        if goal is not None and self.stuck and (self.efficiency_now or 0) < goal:
+            self.need = self.need or self.stuck
         if goal is None or self.efficiency_now is None or self.efficiency_now >= goal or not self.ready("efficiency"):
             return
         aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
@@ -818,6 +822,8 @@ class Autopilot:
             now = power if isinstance(power, (int, float)) else made
             if made > now - 15 and now < RANGES["power"][1]:  # it has followed so far
                 return change(["power"], min(RANGES["power"][1], round(now + 10)), 90)
+        mine = sorted({k.partition(".")[0].replace("_", " ") for k in self.fixed} & {"steam", "core temp", "power", "pumps"})
+        self.stuck = "efficiency can't rise further" + (f" with your own targets for {', '.join(mine)}. Set efficiency off and on again to let it change them" if mine else " within its limits")
         self.tell("NO_MORE_EFFICIENCY_within_the_limits", every=900, now=self.efficiency_now, target=goal, yours=sorted(self.fixed))
 
     @staticmethod

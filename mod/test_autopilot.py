@@ -356,7 +356,7 @@ def efficiency_changes_all(size, worth):
         if i == 200: set_target(s, efficiency=30)
         if i == 300: set_target(s, core_temp=318, power=100)
     s, log = run(5400, pinned, worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-    check("  a target you set meanwhile stays", s.pilot.targets["core_temp"] == 318 and s.pilot.targets["power"] == 100 and abs(s.core - 318) < 4 and s.pilot.targets["steam.1"] == 78, spread(s, 300))
+    check("  a target you set meanwhile stays", s.pilot.targets["core_temp"] == 318 and s.pilot.targets["power"] == 100 and abs(s.core - 318) < 4 and s.pilot.targets["steam.1"] == 78 and "core temp, power" in str(s.pilot.need), (s.pilot.need, spread(s, 300)))
 
 
 def commands():
