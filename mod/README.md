@@ -29,6 +29,8 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `web_start.py`, `city_answer.py` | Start the webserver, and read the approved time, through the tablet |
 | `drive.py` | Takes loop 3 from cold to the grid |
 | `fast.py`, `fastguard.py` | The fast startup of a new Sandbox game, and its own safety process |
+| `hot.py` | A hotter, faster start than `fast.py`, with its own guard. Hands the plant to the autopilot |
+| `fast_sim.py` | The made-up plant that the tests of `fast.py` and `hot.py` run on |
 | `power.py` | Brings the running plant to a chosen output and holds it |
 | `autopilot.py`, `autoguard.py` | Holds a running plant at targets you set, on every running loop, and its own safety process |
 | `pilot.py` | Reads the plant and sends single commands to the webserver, for AI players and by hand |
@@ -163,6 +165,19 @@ For a new **Sandbox** game with only loop 3 complete and fuel in three bays. It 
 
 It runs at 4x only while the core has no fuel, and at 2x while the core is steady and the rods don't move. If the guard trips, the run is over. Before the next one, move `fast-run/guard-tripped` away.
 
+### Hot startup
+
+`hot.py` starts the same kind of plant as `fast.py`, with thinner margins: a brand-new Sandbox game with only loop 3 complete and fuel in three bays. It refuses loaded saves and anything else. **It hasn't run in the game yet.** On the made-up plant it is on the grid after 6 min 30 s, where `fast.py` needs 11 min 15 s; in the game `fast.py` took 9 min 42 s.
+
+1. Keep `hot.py`, `fast.py`, `fastguard.py`, `drive.py`, `guard.py`, `nuc.py`, `web_start.py`, `autopilot.py`, `autoguard.py` and `pilot.py` in one folder.
+2. At the main menu, run `py -3.12 hot.py --live`. It opens its guard in a second window.
+3. Start the new game and leave it alone. A new game that is already open works too, if it is still cold.
+4. When the plant has been steady on the grid for about a minute, it starts the autopilot and ends. If the autopilot refuses, it holds the plant itself and tries again.
+
+What it does differently: the fuel goes in early, the core heats at up to 5 °C a second and soaks at 335 °C, vacuum is made before there is steam, and the game runs at 4x while the hot core soaks and the turbine spins up. Rods still come out at 1x only. Its guard puts the rods in above 368 °C, at a rise of over 8 °C a second, or when the resistor bank passes 55 °C.
+
+A file `stop` in `hot-run` ends the run: rods in, valve shut, breaker open, and watched until the core is below 150 °C. After a real trip, delete `hot-run/guard-tripped` before the next run.
+
 ### Holding an output
 
 `power.py 40 --live` takes over from `drive.py`, so don't run both. It also needs the guard.
@@ -228,6 +243,7 @@ In the game, on V 2.2.26.229:
 |---|---|---|
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
+| `hot.py` | | Everything |
 | `pilot.py` | | Everything |
 | `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself. The same evening, over 20 minutes on stronger fuel and bigger pumps, at 1x and 4x, with new targets from the panel: power went from 340 to 103 MW, and the core stayed between 317 and 322 °C. Core pumps from 100 to 15%, and efficiency from 2 to 14% at about 400 MW, with an early version and partly by hand | A guard shutdown, efficiency changing the steam, core and power targets, and bringing slow core pumps back up |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
@@ -235,6 +251,6 @@ In the game, on V 2.2.26.229:
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
-Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_autopanel.py`, `test_fast.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
+Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_autopanel.py`, `test_fast.py`, `test_hot.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
 
 Results and lessons are in [RESEARCH.md](../RESEARCH.md#controls-the-webserver-is-missing).

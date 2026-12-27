@@ -14,19 +14,21 @@ from nuc import is_true, num
 SPEED_1 = (fast.SPEED, "NORMAL")
 
 
-def bank_problem(r):
+def bank_problem(r, hottest=50):
     try:
         x = r.get("RESISTOR_BANKS_JSON")
         bank = (x if isinstance(x, dict) else json.loads(x))["resistors"]["Resistor_Bank_01"]
     except (TypeError, ValueError, KeyError):
         return None
-    if num(bank.get("IsInstalled")) == 1 and (num(bank.get("Temperature")) or 0) > 50:
+    if num(bank.get("IsInstalled")) == 1 and (num(bank.get("Temperature")) or 0) > hottest:
         return f"resistor bank 1 is at {bank['Temperature']:.0f} C"
     burned = num(r.get("RES_EFFECTIVELY_DERIVED_ENERGY_MW"))
     return f"{burned:.0f} MW go into the resistor bank" if burned is not None and burned > 70 else None
 
 
 class FastGuard(guard.Guard):
+    hottest, fastest_rise, hottest_bank = 360, 5, 50  # C, C per plant second above 200 C, C
+
     def __init__(self, plant, log, folder, wall=time.time, same=None):
         super().__init__(plant, log, folder)
         self.same = same or self.same_game
@@ -71,23 +73,24 @@ class FastGuard(guard.Guard):
             return f"turbine 3 is at {rpm:.0f} rpm with its breaker closed"
         if rpm is not None and not closed and rpm > 3400:
             return f"turbine 3 is at {rpm:.0f} rpm"
-        if bank_problem(r):
-            return bank_problem(r)
+        bank = bank_problem(r, self.hottest_bank)
+        if bank:
+            return bank
         fueled = any(num(r.get(f"CORE_BAY_{i}_STATE")) == 1 for i in range(1, 10))
         if not self.out or not fueled:
             return None
         if v["CORE_TEMP"] is not None:
-            if v["CORE_TEMP"] > 360:
+            if v["CORE_TEMP"] > self.hottest:
                 return f"the core is at {v['CORE_TEMP']:.0f} C"
             a, b = self.temps[0], self.temps[-1]
-            if v["CORE_TEMP"] > 200 and b[0] - a[0] >= 2 and (b[1] - a[1]) / (b[0] - a[0]) > 5:
+            if v["CORE_TEMP"] > 200 and b[0] - a[0] >= 2 and (b[1] - a[1]) / (b[0] - a[0]) > self.fastest_rise:
                 return f"the core rises {(b[1] - a[1]) / (b[0] - a[0]):.1f} C a second at {v['CORE_TEMP']:.0f} C"
         for name, low, high in (("CORE_PRESSURE", None, 215), ("CORE_INTEGRITY", 100, None), ("COOLANT_CORE_CIRCULATION_PUMP_2_SPEED", 40, None), ("COOLANT_SEC_2_LIQUID_VOLUME", 22000, None)):
             x = v[name]
             if x is not None and (low is not None and x < low or high is not None and x > high):
                 return f"{name} is {x:g}"
         if self.driver_silent():
-            return "fast.py has been silent for 10 seconds"
+            return "the startup script has been silent for 10 seconds"
         return None
 
     def trip(self, why):
@@ -108,6 +111,7 @@ class FastGuard(guard.Guard):
         except nuc.Down as e:
             self.down_since = self.down_since or now
             self.last = None
+            self.temps.clear()  # the time without readings is not counted, so a rate across it would be far too high
             if self.stamp is not None and self.out:
                 if self.fast and now - self.down_since > 3:
                     self.background(*SPEED_1)
@@ -189,16 +193,16 @@ class FastGuard(guard.Guard):
             self.plant.post("STEAM_TURBINE_2_BYPASS_ORDERED", "40")
 
 
-def main():
+def main(guard_class=FastGuard, folder=fast.FOLDER):
     live = "--live" in sys.argv
-    fast.FOLDER.mkdir(exist_ok=True)
-    if (fast.FOLDER / guard.TRIP).exists() or (fast.FOLDER / "guard-stop").exists():
+    folder.mkdir(exist_ok=True)
+    if (folder / guard.TRIP).exists() or (folder / "guard-stop").exists():
         sys.exit("guard-tripped or guard-stop is left from before: look at it, then move it away")
-    (fast.FOLDER / fast.CHECKED).unlink(missing_ok=True)
-    log = nuc.Log(fast.FOLDER / f"guard-log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl")
-    g = FastGuard(nuc.Plant(log, live=live), log, fast.FOLDER)
+    (folder / fast.CHECKED).unlink(missing_ok=True)
+    log = nuc.Log(folder / f"guard-log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl")
+    g = guard_class(nuc.Plant(log, live=live), log, folder)
     log.write("guard_start", live=live)
-    while not g.over and not (fast.FOLDER / "guard-stop").exists():
+    while not g.over and not (folder / "guard-stop").exists():
         start = time.monotonic()
         try:
             g.poll()
