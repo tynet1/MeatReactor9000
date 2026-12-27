@@ -216,6 +216,13 @@ def your_hands():
     check("you turn a bypass: that one is yours, the rest stays held", list(s.pilot.free) == [BYPASS.format(1)] and s.now[BYPASS.format(1)] == 40 and s.pilot_on, s.pilot.free)
     s, log = run(900, at(300, lambda s: s.want.update({RODS: 66.4})))
     check("you move the rods: they are yours", list(s.pilot.free) == [RODS] and not [1 for t, n, *_ in s.sent if n == RODS and t > 303])
+    needs = []
+    def out(i, s):
+        if i == 300: s.want.update({RODS: 62.0})
+        needs.append((s.core, s.pilot.need))
+    s, log = run(900, out)
+    first = next((c for c, n in needs if n and "rods are yours" in n), None)
+    check("  pulled out so far that the core heats up: it says so early", first is not None and first < 330 and not any(n for _, n in needs[:300]), (first, round(max(c for c, _ in needs))))
     def twice(i, s):
         if i == 300: s.want.update({FEED.format(0): 70.0})
         if i == 600: set_target(s, water__1=35000)
@@ -269,6 +276,8 @@ def power_against_efficiency():
     check("  it says when an alarm holds efficiency back", "efficiency waits: alarm" in str(needs[-1]), needs[-1])
     s, log = run(100, setup=lambda s: (setattr(s, "pump_size", 4500), s.now.update({PUMP.format(1): 9.0}), s.want.update({PUMP.format(1): 9.0})))
     check("  and warns of a core pump that runs too slowly", "core pump 2 runs too slowly" in str(s.pilot.need), s.pilot.need)
+    s, log = run(100, setup=lambda s: (s.now.update({PUMP.format(1): 40.0}), s.want.update({PUMP.format(1): 40.0})))
+    check("  but not of a small one at 40 %, which the game accepts", s.pilot.need is None, s.pilot.need)
 
 
 def a_loop_joins():

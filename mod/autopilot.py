@@ -55,7 +55,7 @@ VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
 HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
-FLOW_ALARM = 450  # core flow of one loop below which the game asked for a scram: 405 brought the alarm, 450 did not
+FLOW_ALARM = 450  # core flow of one loop below which the game asked for a scram: 405 brought the alarm, 450 did not. Measured with pumps of 4,500 only; pumps of 1,000 ran at 300 and 400 without it
 FLOW_MOST = 1200  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
 STEAM_MOST, CORE_LEAST = 78, 300  # how far an efficiency target raises the steam targets, and lowers the core's
@@ -494,6 +494,9 @@ class Autopilot:
         aim = self.target("core_temp")
         each = nuc.banks(r, nuc.BANKS_ORDERED)
         if aim is None or RODS in self.free or not each:
+            rate = self.trend.rate("core", 10) or 0
+            if rate > 0.05 and core + 60 * rate > (aim or CORE_HOT - 20) + 10:  # where it is a minute from now
+                self.need = "the core heats up and the rods are yours. Put them in, or set the core target to give them back"
             return
         if max(each) - min(each) > 0.15 and (self.controls.get(RODS) is None or self.controls[RODS].arrived):
             self.let_go(RODS, "the rod banks have different positions", positions=each)
@@ -741,7 +744,7 @@ class Autopilot:
                 self.done("rescue", 10)
             if back:
                 return
-        starved = [i + 1 for i, x in loops.items() if 1 <= (x["core_pump_order"] or 0) and x["core_pump_order"] * (x["core_pump_size"] or 1000) / 100 < FLOW_ALARM]
+        starved = [i + 1 for i, x in loops.items() if (x["core_pump_size"] or 0) > FLOW_MOST and x["core_pump_order"] is not None and 1 <= x["core_pump_order"] < 100 * FLOW_ALARM / x["core_pump_size"]]
         if starved:
             self.need = self.need or f"core pump {', '.join(map(str, starved))} runs too slowly. The game may ask for a scram"
         steps, wait = {}, 20
