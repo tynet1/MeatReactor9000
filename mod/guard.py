@@ -21,6 +21,16 @@ LINK_POLLS = 12  # banks that have not taken the order after this many polls are
 STATUS = "guard-status.json"  # its latest reading, so that others can see it reads properly
 
 
+def last_seen(path, before):
+    """The time in an alive file, or before if it can't be read just now: it is empty for a moment while its owner writes it. A missing file is nobody."""
+    try:
+        return max(before, float(path.read_text()))
+    except FileNotFoundError:
+        return -1e9
+    except (OSError, ValueError):
+        return before
+
+
 def rods(r):
     """The least inserted rod bank, ordered or actual, or None."""
     known = [x for x in (num(r.get(n)) for n in ["RODS_POS_ORDERED", "RODS_POS_ACTUAL"] + nuc.BANKS_ORDERED[:nuc.installed(r)] + nuc.BANKS_ACTUAL) if x is not None]

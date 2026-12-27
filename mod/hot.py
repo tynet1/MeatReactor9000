@@ -396,7 +396,8 @@ class Run:
             self.finish("The game closed or restarted")
             return
         temp = d.cool()
-        need = "" if fresh(self.folder / guard.ALIVE, 15, self.wall) else "The guard is gone: shut main steam valve 3 and open breaker 3"
+        d.guard_seen = guard.last_seen(self.folder / guard.ALIVE, d.guard_seen)
+        need = "" if self.wall() - d.guard_seen < 15 else "The guard is gone: shut main steam valve 3 and open breaker 3"
         self.show("stopping", f"Rods in, cooling down: core {temp:.0f} C" if temp is not None else "Rods in, no readings now", need)
         cold = temp is not None and temp < COOL and is_true(d.r.get("GENERATOR_2_BREAKER"))
         if cold or self.wall() - self.cooling_since > 1800:

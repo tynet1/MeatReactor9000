@@ -130,6 +130,7 @@ class Driver:
     def __init__(self, plant, log, folder, mod_call=ModCall, wall=time.time):
         self.plant, self.log, self.folder, self.mod_call, self.wall = plant, log, folder, mod_call, wall
         self.now = 0.0  # plant time
+        self.guard_seen = -1e9
         self.r, self.sent, self.told = {}, {}, {}
         self.temps = collections.deque(maxlen=12)
         self.rpms = collections.deque(maxlen=10)
@@ -358,10 +359,8 @@ class Driver:
         if (self.folder / guard.TRIP).exists():
             self.tell("RODS_HELD_guard_tripped", why=(self.folder / guard.TRIP).read_text())
             return
-        try:
-            alive = self.wall() - float((self.folder / guard.ALIVE).read_text())
-        except (OSError, ValueError):
-            alive = 1e9
+        self.guard_seen = guard.last_seen(self.folder / guard.ALIVE, self.guard_seen)
+        alive = self.wall() - self.guard_seen
         waited, step = self.now - self.rods_since, self.rods
         least = guard.rods(self.r)
         if alive > 15:

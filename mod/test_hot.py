@@ -114,6 +114,22 @@ def driver_dies():
     yield from expect_trip("the script dies while the core heats at full rate", 7, event, "silent", "the core is at", "CORE_PRESSURE")
 
 
+def torn_files():
+    """An alive file is empty while its owner writes it. In the first real run that put the rods in for a moment."""
+    read, reads = pathlib.Path.read_text, [0]
+    def torn(self, *args, **kwargs):
+        if self.name in (guard.ALIVE, fast.DRIVER_ALIVE):
+            reads[0] += 1
+            if reads[0] % 7 == 0: return ""
+        return read(self, *args, **kwargs)
+    pathlib.Path.read_text = torn
+    try:
+        sim, dr, log, _ = go(8)
+    finally:
+        pathlib.Path.read_text = read
+    yield "alive files caught half written: nobody takes the other for dead", in_order(sim, dr) and reads[0] > 100 and "GUARD_NOT_RUNNING" not in log.kinds(), facts(sim, dr)
+
+
 def guard_dies():
     def event(t, s): s.guard_on = s.guard_on and not s.s["CORE_TEMP"] > 150
     yield from expect_trip("the guard dies: the script puts the rods in", 7, event, "GUARD_NOT_RUNNING")
@@ -243,7 +259,7 @@ def program():
 
 
 TESTS = [program, hand_over, no_autopilot, stop_heating, stop_soaking, stop_grid, stop_early, stop_without_guard, tripped_whole, waiting, normal, weak, strong, stronger, heaters, fuel_late, old_vacuum, slow_game, player_4x, pause, drop_heating, drop_soaking, wait_city, crash, other_save, bad_bay,
-         surge, surge_4x, driver_dies, guard_dies, pump, hot_bank, lost_turbine]
+         surge, surge_4x, driver_dies, guard_dies, torn_files, pump, hot_bank, lost_turbine]
 
 
 def one(i):

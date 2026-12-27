@@ -204,10 +204,8 @@ class FastDriver(drive.Driver):
             if rods is not None and rods >= 99.8:
                 self.end("GUARD_TRIPPED: " + (self.folder / guard.TRIP).read_text())
             return
-        try:
-            alive = self.wall() - float((self.folder / guard.ALIVE).read_text())
-        except (OSError, ValueError):
-            alive = 1e9
+        self.guard_seen = guard.last_seen(self.folder / guard.ALIVE, self.guard_seen)
+        alive = self.wall() - self.guard_seen
         if alive > 10:
             self.tell("GUARD_NOT_RUNNING")
             if rods is not None and rods >= 99.8:
