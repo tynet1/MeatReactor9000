@@ -333,6 +333,19 @@ def pumps_and_efficiency():
         if i == 1500: edge.update(speed=s.now[PUMP.format(0)], need=s.pilot.need); set_target(s, pumps=16)
     s, log = run(3000, lower, setup=lambda s: setattr(s, "pump_size", 4500))
     check("  it stops where the flow starts to fall, and goes lower when asked again", edge["speed"] == 28 and "once more" in edge["need"] and s.now[PUMP.format(0)] == 16 and not s.tripped and s.pilot.need is None, (edge, spread(s, 300)))
+    def starve(ours):
+        def go(i, s):
+            if i == 300: set_target(s, pumps=15)
+            if i == 1500: set_target(s, pumps=15)
+            if not ours and i == 1700: s.now.update({PUMP.format(k): 10.0 for k in range(3)}); s.want.update({PUMP.format(k): 10.0 for k in range(3)})
+            if 2000 <= i < 2200: s.core += 0.09; needs.append(s.pilot.need)
+        return go
+    needs = []
+    s, log = run(3000, starve(True), setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  a core that heats up with too little flow gets its pumps back", s.now[PUMP.format(0)] == 28 and log.said("CORE_PUMPS_COME_BACK_UP") and not s.tripped, spread(s, 1500))
+    needs = []
+    s, log = run(3000, starve(False), setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  pumps you moved by hand stay yours, but it says what to do", s.now[PUMP.format(0)] == 10 and any("raise the core pumps to 28" in str(n) for n in needs), spread(s, 1500))
     s, log = run(1200, at(300, lambda s: set_target(s, pumps__2=60)), speed=4)
     check("  not above 1x, and it says so", not [1 for x in s.sent if "CORE" in x[1]] and "1x" in str(s.pilot.need), s.pilot.need)
     s, log = run(900, at(300, lambda s: s.now.update({PUMP.format(1): 80.0}) or s.want.update({PUMP.format(1): 80.0})))
@@ -342,7 +355,7 @@ def pumps_and_efficiency():
 
     for size, worth in ((1000, 5.0), (4500, 5.0), (4500, 80.0)):
         s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 19 and min(s.now[PUMP.format(i)] for i in range(3)) >= (70 if size == 1000 else 16) and 220 < s.rows[-1][7] < 290 and max(column(s, 0)) < 326 and
+        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 19 and min(s.now[PUMP.format(i)] for i in range(3)) == (100 if size == 1000 else 28) and 220 < s.rows[-1][7] < 290 and max(column(s, 0)) < 326 and
               max(column(s, 1)) < 84 and min(column(s, 0)) > 296 and min(column(s, 3)) > 33000, f"{s.pilot.efficiency_now} % " + spread(s, 300) + f", bypass {s.now[BYPASS.format(0)]:g}, core pump {s.now[PUMP.format(0)]:g}")
     s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), setup=lambda s: setattr(s, "pump_worth", -0.6))
     check("  and also if slower pumps bring more steam", not s.tripped and s.pilot.efficiency_now > 15 and max(column(s, 1)) < 84, spread(s, 300) + f", core pump {s.now[PUMP.format(0)]:g}")
@@ -355,7 +368,7 @@ def efficiency_changes_all(size, worth):
         if i == 900: set_target(s, efficiency=30)
         if i == 9000: seen.update(s.pilot.targets, percent=s.pilot.efficiency_now, core=s.core, changed=s.pilot.changed()); set_target(s, efficiency="off")
     s, log = run(12000, fly, worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-    check(f"efficiency may change every target, core pumps of {size}, rods worth {worth}", seen["percent"] > 12 and seen["steam.1"] == 78 and 299 < seen["core_temp"] < 315 and seen["power"] > 100 and "power" in seen["changed"] and seen["water.1"] == 36000, (seen["percent"], round(seen["core"]), seen["power"]))
+    check(f"efficiency may change every target, core pumps of {size}, rods worth {worth}", seen["percent"] > 12 and seen["steam.1"] == 78 and 299 < seen["core_temp"] < 315 and seen["power"] > 100 and "power" in seen["changed"] and seen["water.1"] == 36000 and seen["pumps.1"] == (100 if size == 1000 else 28), (seen["percent"], round(seen["core"]), seen["power"]))
     check("  within the limits", not s.tripped and not s.pilot.free and max(column(s, 0)) < 326 and min(column(s, 0)) > 295 and max(column(s, 1)) < 84 and min(column(s, 3)) > 33000 and max(column(s, 5)) < 45, spread(s, 300))
     check("  off: your targets come back", s.pilot.changed() == [] and s.pilot.targets["power"] == 100 and s.pilot.targets["steam.1"] == 66 and s.pilot.targets["pumps.1"] == 100 and abs(s.pilot.targets["core_temp"] - 318) < 1, s.pilot.targets)
     def pinned(i, s):

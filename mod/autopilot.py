@@ -55,7 +55,7 @@ VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
 HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
-FLOW_MOST, FLOW_LEAST = 1200, 700  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26; and the least an efficiency target leaves
+FLOW_MOST = 1200  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
 STEAM_MOST, CORE_LEAST = 78, 300  # how far an efficiency target raises the steam targets, and lowers the core's
 STEAM_ROOM = 3.0  # bar above the steam target that it lets the pressure rise
@@ -257,7 +257,6 @@ class Autopilot:
         self.fixed = set()  # the ones you set since, which it leaves alone
         self.stuck = None  # why efficiency can't rise further
         self.at_edge = self.past_edge = False  # core pumps: waits where the flow starts to fall; you asked for less anyway
-        self.slowed = {}  # loop -> when an efficiency target last slowed its core pump, and how often without room for its bypass to close
         self.grid, self.grid_at = None, 0.0
         self.ended = None
         self.recent = collections.deque(maxlen=6)  # for the panel in the game
@@ -375,8 +374,6 @@ class Autopilot:
             if base == "pumps":
                 self.past_edge = self.at_edge and value != "off"
                 self.at_edge = False
-            if base in ("pumps", "efficiency"):
-                self.slowed.clear()
             if base == "core_temp":
                 self.rod_limit, self.rod_move = None, None
             self.log.write("target", name=name, value=value)
@@ -715,13 +712,31 @@ class Autopilot:
         aims = {i: self.target(f"pumps.{i + 1}") for i in ours}
         if self.together.get(PUMP) and ours:
             aims = dict.fromkeys(ours, max(aims.values()))
-        steps = {}
+        aim, rate = self.target("core_temp"), self.trend.rate("core", 20)
+        # With too little flow the core heats up fast: from 16 to 10 % at once took it up 9 C in two minutes, until the rods caught it.
+        hot = core - (aim or CORE_HOT - 20)
+        if hot > 6 or hot > 4 and (rate or 0) > 0.05:
+            short = {i: self.full_flow(x) for i, x in loops.items() if x["core_pump_order"] is not None and 1 <= x["core_pump_order"] < self.full_flow(x) < 100}
+            back = {i: edge for i, edge in short.items() if i in ours}
+            if set(short) - set(back):
+                self.need = f"raise the core pumps to {max(short.values())}. The core gets too little coolant and heats up"
+            if back and self.ready("rescue"):
+                for i, edge in back.items():
+                    self.targets[f"pumps.{i + 1}"] = edge
+                    self.move(ours[i], round(min(edge, ours[i].order + 5), 1), loops[i]["core_pump_order"], f"core {core:.1f} C, too hot for so little coolant")
+                self.tell("CORE_PUMPS_COME_BACK_UP", every=60, core=round(core, 1), to=max(back.values()))
+                self.done("rescue", 10)
+            if back:
+                return
+        steps, wait = {}, 20
         for i, c in ours.items():
-            edge = int(FLOW_MOST * 100 / (loops[i]["core_pump_size"] or 1000)) + 2
-            if edge < 100 and aims[i] < edge <= c.order + 0.6 and not self.past_edge and f"pumps.{i + 1}" not in self.changed():
+            edge = self.full_flow(loops[i])
+            if edge < 100 and aims[i] < edge <= c.order + 0.6 and not self.past_edge:
                 aims[i], self.at_edge = edge, self.at_edge or c.order <= edge + 0.6
             if abs(aims[i] - c.order) >= 0.6:
                 most = 5 if (c.order - 5) * (loops[i]["core_pump_size"] or 0) / 100 >= FLOW_MOST else 2  # where the flow probably doesn't change yet
+                if c.order <= edge and aims[i] < c.order:
+                    most, wait = 1, 40  # each step warms the core for a while
                 steps[i] = clamp(aims[i] - c.order, -most, most)
         if self.at_edge:
             self.need = self.need or "below this speed the core gets less coolant. Set the core pumps once more to go lower"
@@ -730,22 +745,21 @@ class Autopilot:
         if speed > 1:
             self.need = self.need or "go to 1x. The core pumps change at 1x only"
             return
-        aim, rate = self.target("core_temp"), self.trend.rate("core", 20)
         slower = min(steps.values()) < 0
         if rate is None or hold_back or not all(c.arrived for c in ours.values()):
             return
-        if slower and (core > CORE_HOT - 6 or rate > 0.05 or aim is not None and core > aim + 3) or not slower and (rate < -0.05 or aim is not None and core < aim - 4):
+        if slower and (core > CORE_HOT - 6 or rate > 0.03 or aim is not None and core > aim + 3) or not slower and (rate < -0.05 or aim is not None and core < aim - 4):
             self.tell("core_pumps_wait_for_the_core", every=300, core=round(core, 1), a_minute=round(rate * 60, 1))
             return
         for i, step in steps.items():
             self.move(ours[i], round(ours[i].order + step, 1), loops[i]["core_pump_order"], f"target {aims[i]:g}")
-        self.done("pumps", 20)
+        self.done("pumps", wait)
 
     def efficiency(self, r, core, speed, loops, hold_back):
         """Electric power for the reactor's heat, in percent, and one step towards its target.
 
         Steam that goes past the turbines makes heat and no power. So it closes the bypasses, as far as the steam pressure allows, and the rods
-        go in to hold the core. Once the pressure is at its limit, a slower core pump brings that loop less heat. After that it changes other targets."""
+        go in to hold the core. Once the pressure is at its limit, it changes other targets."""
         steam = sum(x["evaporated"] or 0 for x in loops.values())
         made = sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000
         self.efficiency_now = round(min(100 * made / (HEAT * steam), 99.0), 1) if steam > 1 else None
@@ -772,42 +786,20 @@ class Autopilot:
         close = [i for i, c in ours.items() if c.order > BYPASS_LEAST and over[i] < STEAM_ROOM and (self.trend.rate(f"steam{i}", 30) or 0) < 0.03]
         if close:
             for i in close:
-                self.slowed.pop(i, None)
                 c = ours[i]
                 self.move(c, max(round(c.order) - (2 if c.order > 20 else 1), BYPASS_LEAST), loops[i]["bypass"], f"efficiency {self.efficiency_now:g} %, target {goal:g}")
             self.done("efficiency", 45)
             return
-        slow = []
-        for i, c in ours.items():
-            pump, x = self.controls.get(PUMP.format(i)), loops[i]
-            if c.order <= BYPASS_LEAST or over[i] < STEAM_ROOM or not pump or not pump.arrived or self.target(f"pumps.{i + 1}") is None:
-                continue
-            size = x["core_pump_size"] or 1000
-            if f"pumps.{i + 1}" in self.fixed:
-                continue
-            if abs(pump.order - self.target(f"pumps.{i + 1}")) > 0.6 or pump.order <= self.slowest_pump(size):
-                continue
-            if pump.order * size / 100 > FLOW_MOST * 1.05:  # down to where the flow starts to change
-                slow.append(i)
-                continue
-            when, times = self.slowed.get(i, (-1e9, 0))
-            if self.now - when < 90:
-                continue
-            if times >= 5:
-                self.tell(f"SLOWER_CORE_PUMP_{i + 1}_DOES_NOT_LOWER_THE_STEAM", every=600, steam=round(x["steam"], 1))
-                continue
-            slow.append(i)
-        for i in slow:
-            order, size = self.controls[PUMP.format(i)].order, loops[i]["core_pump_size"] or 1000
-            if order * size / 100 > FLOW_MOST * 1.05:
-                self.targets[f"pumps.{i + 1}"] = round(max(FLOW_MOST * 100 / size, self.slowest_pump(size)))
-            else:
-                self.slowed[i] = (self.now, self.slowed.get(i, (0, 0))[1] + 1)
-                self.targets[f"pumps.{i + 1}"] = max(self.slowest_pump(size), round(order) - 2)
+        slow = {}
+        for i, c in ours.items():  # slower pumps save a little power, so down to where the flow would start to fall
+            pump, key, edge = self.controls.get(PUMP.format(i)), f"pumps.{i + 1}", self.full_flow(loops[i])
+            if c.order > BYPASS_LEAST and pump and pump.arrived and key not in self.fixed and self.target(key) == pump.order and pump.order > edge:
+                slow[key] = edge
         if slow:
-            self.log.write("efficiency_slows_core_pumps", loops=[i + 1 for i in slow], efficiency=self.efficiency_now, target=goal)
+            self.targets.update(slow)
+            self.log.write("efficiency_slows_core_pumps", **{k.replace(".", "_"): v for k, v in slow.items()}, efficiency=self.efficiency_now, target=goal)
             self.done("efficiency", 45)
-        elif all(c.order <= BYPASS_LEAST or over[i] >= STEAM_ROOM and self.now - self.slowed.get(i, (-1e9,))[0] >= 90 for i, c in ours.items()):
+        elif all(c.order <= BYPASS_LEAST or over[i] >= STEAM_ROOM for i, c in ours.items()):
             self.widen(core, made, goal, [i for i, c in ours.items() if c.order > BYPASS_LEAST])
 
     def widen(self, core, made, goal, spilling):
@@ -835,9 +827,9 @@ class Autopilot:
         self.tell("NO_MORE_EFFICIENCY_within_the_limits", every=900, now=self.efficiency_now, target=goal, yours=sorted(self.fixed))
 
     @staticmethod
-    def slowest_pump(size):
-        """The slowest an efficiency target runs a core pump of this size."""
-        return min(100, max(RANGES["pumps"][0], round(FLOW_LEAST * 100 / size)))
+    def full_flow(x):
+        """The slowest this loop's core pump can run before the core gets less coolant."""
+        return min(100, int(FLOW_MOST * 100 / (x["core_pump_size"] or 1000)) + 2)
 
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)
