@@ -336,7 +336,7 @@ def pumps_and_efficiency():
 
     for size, worth in ((1000, 5.0), (4500, 5.0), (4500, 80.0)):
         s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 7 and abs(s.rows[-1][7] - 223) < 25 and max(column(s, 0)) < 326 and
+        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > (5.5 if size == 1000 else 4.7) and min(s.now[PUMP.format(i)] for i in range(3)) >= 60 and abs(s.rows[-1][7] - 223) < 25 and max(column(s, 0)) < 326 and
               max(column(s, 1)) < 74 and min(column(s, 0)) > 308 and min(column(s, 3)) > 33000, f"{s.pilot.efficiency_now} % " + spread(s, 300) + f", bypass {s.now[BYPASS.format(0)]:g}, core pump {s.now[PUMP.format(0)]:g}")
     s, log = run(5400, at(300, lambda s: set_target(s, efficiency=20)), setup=lambda s: setattr(s, "pump_worth", -0.6))
     check("  if slower pumps bring more steam, it stops slowing them", not s.tripped and s.now[PUMP.format(0)] >= 85 and max(column(s, 1)) < 78 and any("SLOWER_CORE_PUMP" in k for k in log.kinds()), spread(s, 300) + f", core pump {s.now[PUMP.format(0)]:g}")

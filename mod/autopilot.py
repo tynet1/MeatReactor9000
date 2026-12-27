@@ -56,6 +56,7 @@ BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop c
 CORE_HOT = 358.0
 HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
 FLOW_MOST, FLOW_LEAST = 1200, 500  # core flow of one loop: three pumps of 4,500 bring 3,600, so more than this may do nothing (a guess); and the least an efficiency target leaves
+PUMP_LEAST = 60  # percent: the slowest an efficiency target runs a core pump, until somebody has measured what slower ones do
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
 STEAM_ROOM = 3.0  # bar above the steam target that it lets the pressure rise
 MARGIN = 5.0  # MW above the city's demand
@@ -774,7 +775,7 @@ class Autopilot:
     @staticmethod
     def slowest_pump(size):
         """The slowest an efficiency target runs a core pump of this size."""
-        return min(100, max(RANGES["pumps"][0], round(FLOW_LEAST * 100 / size)))
+        return min(100, max(PUMP_LEAST, round(FLOW_LEAST * 100 / size)))
 
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)
