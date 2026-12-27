@@ -21,6 +21,8 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `ControlExplorer.cs` | Plugin. Read-only: writes the fields of live objects to a file |
 | `ClaudeChat.cs`, `ChatMailbox.cs` | Plugin. A window in the game for chatting with Claude |
 | `chat_helper.py`, `start-chat.cmd` | Carries the chat to Claude, with the plant's readings |
+| `AutopilotPanel.cs`, `PanelState.cs` | Plugin. A window in the game for the autopilot |
+| `autopanel.py`, `start-autopilot.cmd` | Starts and stops the autopilot for that window, and passes targets on |
 | `build.ps1` | Builds the plugins |
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
@@ -167,7 +169,7 @@ It runs at 4x only while the core has no fuel, and at 2x while the core is stead
 
 ### Autopilot
 
-Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. **It has not controlled the game yet.** Try it without `--live` first: it then only says what it would do.
+Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant twice. Try it without `--live` first: it then only says what it would do.
 
 ```
 py -3.12 autopilot.py run            watch only
@@ -184,15 +186,28 @@ You set targets, and it moves the controls that govern them. Without a target it
 | `water`, or `water.1` to `water.3` | Feed pump of each loop | 30,000 to 39,000 L |
 | `power` | Main steam valves of the loops on the grid | 15 to 400 MW in total, `demand` for the city's demand plus 5 MW, or `hold`: only down, when steam or the resistor banks need it |
 | `tank` | Operational ejector | 700 to 1,800. It aims for 1,250 unless told otherwise |
+| `pumps`, or `pumps.1` to `pumps.3` | Core (primary) pump of each loop | 15 to 100 %. It leaves them where they are unless you ask |
+| `efficiency` | All of the above but the feed pumps and the ejector | 3 to 35 %, or `off`, which is the start setting |
 
 - **Your hands win.** Move a control and it lets go of that one, and keeps the others. `set` its target again to give it back, or `set <target> off` to take it yourself. Dials that are linked at the panel, or stand alike when it starts, are turned together; a target for one loop, such as `steam.2`, separates the bypasses. Three main valves turned together move about 18 MW a step.
-- **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.1 and learns how strong they are, because that differed about a hundredfold between plants.
+- **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.05 and learns how strong they are, because that differed about a hundredfold between plants.
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
+- **Core pumps** change at 1x only: at most 5 points at a time while the flow is probably at its limit, 2 below that, 20 plant seconds apart, and 1 every 40 seconds once the flow falls. They wait while the core drifts. Pumps of 4,500 bring the same flow from 100% down to 27%, and less below that. So it stops at 28% and goes lower only if you set the target once more. When the core then heats up, it brings them back to full flow by itself, unless you moved them by hand. Going from 16 to 10% at once took one core up 9 °C.
+- **Efficiency** is electric power for the reactor's heat, like the THERMAL EFFICIENCY gauge on the FUEL panel. The webserver doesn't report the heat, so the number is an estimate from the steam flow. It matched two readings of the game's own screen within 3%, both with the core pumps at 100. Leave it off if you want the loops on bypass.
+- **An efficiency target may change your other targets.** Steam that goes through a bypass makes no power. So it closes the bypasses step by step, slows the core pumps as long as the flow stays full, raises the steam targets to 78 bar at the most, lowers the core to 300 °C at the lowest, and then raises the power as far as the resistor banks allow. Water and the tank stay as they are. A target you set after switching it on stays fixed, and `off` puts yours back. It needs `core_temp` and `steam`, works at 1x only and takes an hour or more. The panel marks what it changed with "(auto)".
 - **At 2x and 4x** it holds everything but can't pull the rods. It says so when the core is 1.5 °C under its target, and at 3 °C it asks the guard to set 1x.
 
 **The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 15,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
 
 **When it stops:** `autopilot.py stop` sends nothing more and leaves the plant at its last settings. If the autopilot crashes, the guard goes to 1x and keeps watching until you move a control. If the game closes, reading simply fails, and if another save is loaded both end without sending anything. If the guard dies, the autopilot ends. After a trip, delete `autopilot/tripped` before the next run.
+
+**In the game:** `AutopilotPanel.dll` adds a window for all of this.
+
+1. Install the plugin as above. Keep `autopanel.py`, `autopilot.py`, `autoguard.py`, `nuc.py`, `pilot.py` and `start-autopilot.cmd` in one folder.
+2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
+3. Press **F7**. Up and Down pick a line, Left and Right change it, Enter sends it, and Delete makes that line's controls yours. Flying needs a second Enter.
+
+While the panel is closed and the autopilot runs, a line at the top of the screen shows it. The autopilot and its guard run in windows of their own, so they go on if the game's panel or its helper stops. The key, the text size and the status line are in `BepInEx\config\local.autopilotpanel.cfg`.
 
 Run it on the game's PC, because the guard needs the mod there. Don't run `power.py`, `drive.py`, `guard.py` or another AI player at the same time.
 
@@ -214,11 +229,12 @@ In the game, on V 2.2.26.229:
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
 | `pilot.py` | | Everything |
-| `autopilot.py`, `autoguard.py` | | Everything, against a made-up plant. Its choices were also compared with a recording of two loops, and it watched a running three-loop plant for 15 minutes without sending anything |
+| `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself. The same evening, over 20 minutes on stronger fuel and bigger pumps, at 1x and 4x, with new targets from the panel: power went from 340 to 103 MW, and the core stayed between 317 and 322 °C. Core pumps from 100 to 15%, and efficiency from 2 to 14% at about 400 MW, with an early version and partly by hand | A guard shutdown, efficiency changing the steam, core and power targets, and bringing slow core pumps back up |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
+| AutopilotPanel and `autopanel.py` | The window, starting a flight and changing targets | Stopping, giving a control back, and what the panel says after a trip |
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
-Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_fast.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
+Run the offline tests from this folder with `python test_offline.py` and `python test_power.py`, and likewise `test_autopilot.py`, `test_autopanel.py`, `test_fast.py`, `test_pilot.py` and `test_chat.py`. The repository's `pytest` run doesn't include them.
 
 Results and lessons are in [RESEARCH.md](../RESEARCH.md#controls-the-webserver-is-missing).

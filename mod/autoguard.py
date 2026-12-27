@@ -29,6 +29,7 @@ class Guard:
         self.now, self.last = 0.0, None
         self.bad, self.over, self.start, self.shut = 0, None, None, False
         self.jobs, self.next = {}, {}
+        self.alive = None  # the last time that could be read: the autopilot may be writing it this moment
         self.slow, self.stopping, self.alone, self.trip_at = {i: 0 for i in LOOPS}, {}, None, None
 
     def due(self, key, every):
@@ -185,7 +186,8 @@ class Guard:
         return [min(nuc.banks(r, nuc.BANKS_ORDERED) or [-1])] + [round(x[k] or 0) for x in loops.values() for k in ("valve", "bypass", "feed")]
 
     def watch_autopilot(self, r, loops, speed):
-        silent = self.wall() - (written_time(self.folder / ALIVE) or 0) > SILENT
+        self.alive = written_time(self.folder / ALIVE) or self.alive
+        silent = self.wall() - (self.alive or 0) > SILENT
         if not silent:
             self.alone = None
             if (self.folder / SLOW).exists():

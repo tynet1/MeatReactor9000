@@ -6,7 +6,7 @@ and operational ejector 16 holds the tank. The rods were about a hundred times s
 """
 import concurrent.futures, contextlib, io, json, pathlib, tempfile
 import autoguard, autopilot, nuc
-from autopilot import BYPASS, EJECTOR, FEED, RODS, VALVE
+from autopilot import BYPASS, EJECTOR, FEED, PUMP, RODS, VALVE
 
 
 class Quiet:
@@ -25,10 +25,10 @@ class Sim:
         self.now = {RODS: 66.0, EJECTOR: 16.0}
         for i in range(3):
             on = i in loops
-            self.now.update({VALVE.format(i): 12.0 * on, BYPASS.format(i): 60.0 * on, FEED.format(i): 60.0 * on})
+            self.now.update({VALVE.format(i): 12.0 * on, BYPASS.format(i): 60.0 * on, FEED.format(i): 60.0 * on, PUMP.format(i): 100.0 * on})
         self.want = dict(self.now)
         self.flow = [self.flow_of(i) for i in range(3)]
-        self.size, self.bar = (60, 60, 60), 0.01
+        self.size, self.bar, self.pump_worth, self.pump_size = (60, 60, 60), 0.01, 0.6, 1000
         self.feedback = max(0.3, worth / 60)  # a degree more takes away this much heat
         self.rods0, self.power0 = 66.0, sum(self.flow)
         self.bank, self.capacity, self.demand = 36.0, 818.0, 46.0
@@ -59,7 +59,7 @@ class Sim:
         taken = 0.0
         for i in self.loops:
             self.flow[i] = self.flow_of(i)
-            given = max(0.0, 36 + 1.1 * ((self.core - 318) - (self.steam[i] - 66) * 0.95))
+            given = max(0.0, 1.1 * (min(self.now[PUMP.format(i)] * self.pump_size / 100, 1200) / min(self.pump_size, 1200)) ** self.pump_worth * (33 + (self.core - 318) - (self.steam[i] - 66) * 0.95))
             taken += given
             self.steam[i] = max(1.0, self.steam[i] + (given - self.flow[i]) * self.bar * dt)
             self.water[i] += (self.now[FEED.format(i)] * self.size[i] / 100 - self.flow[i]) * 1.5 * dt
@@ -88,7 +88,7 @@ class Sim:
 
     def read(self, names=None):
         if self.down: raise nuc.Down("made up")
-        r = {"GAME_SIM_SPEED": self.speed, "TIME": "0", "TIME_STAMP": self.stamp0 + self.plant_t / 10, "TIME_DAY": 0, "ALARMS_ACTIVE": "", "CORE_TEMP": self.core, "CORE_PRESSURE": 158.0,
+        r = {"GAME_SIM_SPEED": self.speed, "TIME": "0", "TIME_STAMP": self.stamp0 + self.plant_t / 10, "TIME_DAY": 0, "ALARMS_ACTIVE": "", "CORE_TEMP": self.core, "CORE_FUEL_AVG_TEMPERATURE": self.core + self.power * 45.8 / 218, "CORE_PRESSURE": 158.0,
              "CORE_INTEGRITY": 100, "RODS_QUANTITY": 72, "CONDENSER_PRESSURE": 0.1, "VACUUM_RETENTION_TANK_VOLUME": self.tank, "CONDENSER_VACUUM_PUMP_ACTIVE": True,
              EJECTOR + "_ORDERED": self.want[EJECTOR], "POWER_DEMAND_MW": self.demand, "RES_ABSORPTION_CAPACITY_MW": self.capacity,
              "RES_EFFECTIVELY_DERIVED_ENERGY_MW": max(0.0, sum(self.mw(i) for i in range(3)) - self.demand),
@@ -96,9 +96,8 @@ class Sim:
         r.update({n: self.want[RODS] for n in nuc.BANKS_ORDERED})
         r.update({n: self.now[RODS] for n in nuc.BANKS_ACTUAL})
         for i in range(3):
-            pump = 100.0 * (i in self.loops)
             values = dict(water=self.water[i], steam=self.steam[i], feed_size=self.size[i], valve=self.now[VALVE.format(i)], bypass=self.now[BYPASS.format(i)], feed=self.want[FEED.format(i)],
-                          feed_speed=self.now[FEED.format(i)], core_pump=pump, core_pump_order=pump, rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
+                          feed_speed=self.now[FEED.format(i)], evaporated=self.flow[i], core_pump_size=self.pump_size, core_pump=self.now[PUMP.format(i)], core_pump_order=self.want[PUMP.format(i)], rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
             r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()})
         return {**r, **self.over}
 
@@ -111,6 +110,7 @@ def run(seconds, event=None, live=True, pilot=True, setup=None, **kw):
         clock = lambda: s.t
         s.pilot, s.guard = autopilot.Autopilot(s, log, s.folder, live, clock), autoguard.Guard(s, log, s.folder, clock, threads=False)
         s.pilot_on, s.guard_on = pilot, live
+        (s.folder / autopilot.ALIVE).write_text(str(s.t))  # as run() does before it starts the guard
         for i in range(int(seconds)):
             if event: event(i, s)
             for _ in range(2):
@@ -170,6 +170,23 @@ def holding(worth, bar):
     s, log = run(1800, speed=4, **weak)
     out = [1 for a in s.sent if a[1] == RODS and a[3] > 1 and a[2] < 66]
     check("  at 4x it holds and pulls no rods", not s.tripped and not out and 300 < min(column(s, 0)) and max(column(s, 0)) < 330 and min(column(s, 3)) > 32000 and max(column(s, 4)) < 39500, spread(s, 300))
+
+
+def bigger_pumps(worth):
+    """Feed pumps of 135 and rods up to twice as strong as the strongest ones measured."""
+    def refit(s, low=False):
+        s.size = (135,) * 3
+        for i in range(3): s.now[FEED.format(i)] = s.want[FEED.format(i)] = 27.0
+        if low: s.water = [22300.0, 23900.0, 25700.0]
+    s, log = run(3000, xenon, worth=worth, setup=refit)
+    check(f"feed pumps of 135 and rods worth {worth}: holds", not s.tripped and 312 < min(column(s, 0)) and max(column(s, 0)) < 324 and 34500 < min(column(s, 3)) and max(column(s, 4)) < 37500 and rods_ok(s), spread(s, 600))
+    s, log = run(3000, at(300, lambda s: set_target(s, core_temp=330)), worth=worth, setup=refit)
+    check("  a higher target doesn't overshoot or put the core out", not s.tripped and 316 < min(column(s, 0)) and max(column(s, 0)) < 338 and rods_ok(s), spread(s, 600))
+    s, log = run(3000, at(300, lambda s: set_target(s, core_temp=312)), worth=worth, setup=refit)
+    check("  a lower one neither", not s.tripped and 304 < min(column(s, 0)) and max(column(s, 0)) < 322, spread(s, 600))
+    s, log = run(3000, worth=worth, setup=lambda s: refit(s, True))
+    feeds = [(t, v) for t, n, v, _ in s.sent if n == FEED.format(0)]
+    check("  fills low water without a rush", not s.tripped and s.water[0] > 25500 and max((abs(b[1] - a[1]) for a, b in zip([(0, 27.0)] + feeds, feeds)), default=0) <= 6, spread(s, 0))
 
 
 def balance():
@@ -235,6 +252,22 @@ def protection():
     for speed in (1, 4):
         s, log = run(900, spikes, speed=speed)
         check(f"single false temperature readings at {speed}x move no rods", not [1 for x in s.sent if x[1] == RODS] and not s.tripped)
+    def jumpy(i, s): s.over = {autopilot.LOOP["water"].format(2): s.water[2] + 60 * (i % 2), autopilot.LOOP["steam"].format(2): s.steam[2] + 0.35 * (i % 2)}
+    s, log = run(900, jumpy)
+    late = [x for x in s.sent if x[0] > 60 and x[1] != EJECTOR]
+    check("a loop whose readings jump every second is left alone", len(late) < 6, len(late))
+    def flight(s): s.steam, s.water = [78.9, 80.5, 81.0], [22300.0, 23900.0, 25700.0]
+    s, log = run(3000, jumpy, setup=flight)
+    orders = [(t, n, v) for t, n, v, _ in s.sent if t > 1800]
+    check("like the first live flight, but longer: settles", not s.tripped and len(orders) < 15 and all(abs(w - 30000) < 700 for w in s.water), (len(orders), spread(s, 2400)))
+    def half_written(i, s):
+        if i == 300:
+            read = autoguard.written_time
+            autoguard.written_time = lambda path: None
+            s.guard.poll()
+            autoguard.written_time = read
+    s, log = run(400, half_written, speed=4)
+    check("an unfinished alive file isn't a crashed autopilot", not log.said("AUTOPILOT_IS_SILENT") and not s.mods)
     s, log = run(900, setup=lambda s: s.want.update({VALVE.format(i): 22.0 for i in range(3)}))
     check("without a power target it never raises the output", not [1 for x in s.sent if x[1].startswith("MSCV")], round(s.rows[-1][7]))
     s, log = run(900, misread)
@@ -273,6 +306,78 @@ def crashes():
     check("without --live it only says what it would do", not s.sent and not s.mods and log.said("WOULD_MOVE"), len(log.said("WOULD_MOVE")))
 
 
+def asks_for_1x():
+    needs = []
+    def cools(i, s):
+        if i == 300: set_target(s, core_temp=320.5)
+        if i == 600: s.speed = 1
+        needs.append(s.pilot.need)
+    s, log = run(1500, cools, speed=4, setup=lambda s: setattr(s, "xenon", 0.0))
+    check("above 1x it asks for 1x when the core is too cold", "1x" in str(needs[400]) and needs[200] is None, needs[400])
+    check("  and stops asking once the core is back", needs[-1] is None and abs(s.core - 320.5) < 2, (needs[-1], round(s.core, 1)))
+
+
+def pumps_and_efficiency():
+    s, log = run(900)
+    check("the core pumps stay where they were unless you ask", not [1 for x in s.sent if "CORE" in x[1]] and s.pilot.targets["efficiency"] == "off" and abs(s.pilot.efficiency_now - 4.5) < 0.6, s.pilot.efficiency_now)
+    for size in (1000, 4500):
+        s, log = run(3600, at(300, lambda s: set_target(s, pumps=60)), setup=lambda s: setattr(s, "pump_size", size))
+        moves = [(t, v) for t, n, v, _ in s.sent if n == PUMP.format(0)]
+        check(f"core pumps of {size} go to 60 in small steps, and the rods hold the core", not s.tripped and s.now[PUMP.format(0)] == 60 and not s.pilot.free and min(b[0] - a[0] for a, b in zip(moves, moves[1:])) >= 19 and
+              max(a[1] - b[1] for a, b in zip(moves, moves[1:])) <= (2 if size == 1000 else 5) and abs(s.core - 318) < 5 and max(column(s, 0)) < 328, spread(s, 300))
+    s, log = run(3600, lambda i, s: set_target(s, pumps=60) if i == 300 else set_target(s, pumps=100) if i == 1800 else None)
+    check("  and back up again", s.now[PUMP.format(0)] == 100 and min(column(s, 0)) > 308, spread(s, 300))
+    edge = {}
+    def lower(i, s):
+        if i == 300: set_target(s, pumps=15)
+        if i == 1500: edge.update(speed=s.now[PUMP.format(0)], need=s.pilot.need); set_target(s, pumps=16)
+    s, log = run(3000, lower, setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  it stops where the flow starts to fall, and goes lower when asked again", edge["speed"] == 28 and "once more" in edge["need"] and s.now[PUMP.format(0)] == 16 and not s.tripped and s.pilot.need is None, (edge, spread(s, 300)))
+    def starve(ours):
+        def go(i, s):
+            if i == 300: set_target(s, pumps=15)
+            if i == 1500: set_target(s, pumps=15)
+            if not ours and i == 1700: s.now.update({PUMP.format(k): 10.0 for k in range(3)}); s.want.update({PUMP.format(k): 10.0 for k in range(3)})
+            if 2000 <= i < 2200: s.core += 0.09; needs.append(s.pilot.need)
+        return go
+    needs = []
+    s, log = run(3000, starve(True), setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  a core that heats up with too little flow gets its pumps back", s.now[PUMP.format(0)] == 28 and log.said("CORE_PUMPS_COME_BACK_UP") and not s.tripped, spread(s, 1500))
+    needs = []
+    s, log = run(3000, starve(False), setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  pumps you moved by hand stay yours, but it says what to do", s.now[PUMP.format(0)] == 10 and any("raise the core pumps to 28" in str(n) for n in needs), spread(s, 1500))
+    s, log = run(1200, at(300, lambda s: set_target(s, pumps__2=60)), speed=4)
+    check("  not above 1x, and it says so", not [1 for x in s.sent if "CORE" in x[1]] and "1x" in str(s.pilot.need), s.pilot.need)
+    s, log = run(900, at(300, lambda s: s.now.update({PUMP.format(1): 80.0}) or s.want.update({PUMP.format(1): 80.0})))
+    check("  a pump you move is yours", list(s.pilot.free) == [PUMP.format(1)] and not [1 for x in s.sent if "CORE" in x[1]], s.pilot.free)
+    s, log = run(600, setup=lambda s: (s.now.update({PUMP.format(1): 10.0}), s.want.update({PUMP.format(1): 10.0})))
+    check("  one that already runs slowly is left alone", s.pilot.targets["pumps.2"] == "off" and s.now[PUMP.format(1)] == 10)
+
+    for size, worth in ((1000, 5.0), (4500, 5.0), (4500, 80.0)):
+        s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), worth=worth, setup=lambda s: setattr(s, "pump_size", size))
+        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 19 and min(s.now[PUMP.format(i)] for i in range(3)) == (100 if size == 1000 else 28) and 220 < s.rows[-1][7] < 290 and max(column(s, 0)) < 326 and
+              max(column(s, 1)) < 84 and min(column(s, 0)) > 296 and min(column(s, 3)) > 33000, f"{s.pilot.efficiency_now} % " + spread(s, 300) + f", bypass {s.now[BYPASS.format(0)]:g}, core pump {s.now[PUMP.format(0)]:g}")
+    s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), setup=lambda s: setattr(s, "pump_worth", -0.6))
+    check("  and also if slower pumps bring more steam", not s.tripped and s.pilot.efficiency_now > 15 and max(column(s, 1)) < 84, spread(s, 300) + f", core pump {s.now[PUMP.format(0)]:g}")
+
+
+def efficiency_changes_all(size, worth):
+    seen = {}
+    def fly(i, s):
+        if i == 200: set_target(s, power=100)
+        if i == 900: set_target(s, efficiency=30)
+        if i == 9000: seen.update(s.pilot.targets, percent=s.pilot.efficiency_now, core=s.core, changed=s.pilot.changed()); set_target(s, efficiency="off")
+    s, log = run(12000, fly, worth=worth, setup=lambda s: setattr(s, "pump_size", size))
+    check(f"efficiency may change every target, core pumps of {size}, rods worth {worth}", seen["percent"] > 12 and seen["steam.1"] == 78 and 299 < seen["core_temp"] < 315 and seen["power"] > 100 and "power" in seen["changed"] and seen["water.1"] == 36000 and seen["pumps.1"] == (100 if size == 1000 else 28), (seen["percent"], round(seen["core"]), seen["power"]))
+    check("  within the limits", not s.tripped and not s.pilot.free and max(column(s, 0)) < 326 and min(column(s, 0)) > 295 and max(column(s, 1)) < 84 and min(column(s, 3)) > 33000 and max(column(s, 5)) < 45, spread(s, 300))
+    check("  off: your targets come back", s.pilot.changed() == [] and s.pilot.targets["power"] == 100 and s.pilot.targets["steam.1"] == 66 and s.pilot.targets["pumps.1"] == 100 and abs(s.pilot.targets["core_temp"] - 318) < 1, s.pilot.targets)
+    def pinned(i, s):
+        if i == 200: set_target(s, efficiency=30)
+        if i == 300: set_target(s, core_temp=318, power=100)
+    s, log = run(5400, pinned, worth=worth, setup=lambda s: setattr(s, "pump_size", size))
+    check("  a target you set meanwhile stays", s.pilot.targets["core_temp"] == 318 and s.pilot.targets["power"] == 100 and abs(s.core - 318) < 4 and s.pilot.targets["steam.1"] == 78 and "core temp, power" in str(s.pilot.need), (s.pilot.need, spread(s, 300)))
+
+
 def commands():
     for name, value, good in (("core_temp", "325", True), ("steam.3", "70", True), ("power", "demand", True), ("power", "hold", True), ("tank", "off", True), ("core_temp", "400", False), ("steam.4", "70", False),
                               ("core_temp.1", "320", False), ("water", "demand", False), ("rods", "50", False), ("steam", "nan", False)):
@@ -293,7 +398,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
