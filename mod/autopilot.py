@@ -568,6 +568,7 @@ class Autopilot:
             self.together[kind] = max(orders) - min(orders) < 0.6
             if self.together[kind]:
                 self.log.write("TURNED_TOGETHER", controls=reading, note="they stand alike, so they may be linked. Set steam.1 to steam.3 to have them apart")
+        self.still_alike(kind, group)
         if not self.together.get(kind) or len(group) < 2:
             for i, c in group.items():
                 to = wanted(i, loops[i], c)
@@ -588,6 +589,13 @@ class Autopilot:
             for c, i, (_, why, _) in asks:
                 self.move(c, to, loops[i][reading], why + ", all alike")
             self.done(kind, max(a[2][2] for a in asks))
+
+    def still_alike(self, kind, group):
+        """A loop that joined later may stand elsewhere. Then none may jump to the setting of another."""
+        orders = [c.order for c in group.values()]
+        if self.together.get(kind) and orders and max(orders) - min(orders) >= 0.6:
+            self.together[kind] = False
+            self.log.write("TURNED_ONE_BY_ONE", controls=plain(kind.format(0))[:-2], orders=orders)
 
     def steam(self, i, x, c, all_alike=False):
         """The bypass setting that loop i wants, and why. With all_alike also when nothing needs doing, and with the wait after it."""
@@ -663,6 +671,7 @@ class Autopilot:
         lower = {i: c for i, c in ours.items() if round(c.order) > VALVE_LEAST}
         if VALVE not in self.together and len(ours) > 1:  # like the bypasses
             self.together[VALVE] = max(c.order for c in ours.values()) - min(c.order for c in ours.values()) < 0.6
+        self.still_alike(VALVE, ours)
         alike = self.together.get(VALVE) and len(ours) > 1
         if alike and len(ours) < len(on):
             return  # one of them is still turning, or yours
