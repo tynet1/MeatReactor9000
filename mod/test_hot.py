@@ -38,6 +38,11 @@ def fuel_late(): yield from expect_grid("the game takes the fuel only at full pr
 def old_vacuum(): yield from expect_grid("no vacuum before there is steam", vacuum_needs_steam=True)
 
 
+def late_light():
+    sim, dr, log, _ = go(12, light_at=100)
+    yield "external power comes late: the wait goes at 4x", in_order(sim, dr) and "waiting_for_external_light" in log.kinds() and dr.marks["fuel_in"] < 75, f"fuel in {mmss(dr.marks.get('fuel_in'))}, " + facts(sim, dr)
+
+
 def slow_game():
     def event(t, s): s.s["GAME_SIM_SPEED"] = min(1.0, s.s["GAME_SIM_SPEED"])
     yield from expect_grid("the game refuses every speed-up", 25, event)
@@ -258,7 +263,7 @@ def program():
     yield "its guard does not start: neither does it", "guard did not start" in why and not posts, why
 
 
-TESTS = [program, hand_over, no_autopilot, stop_heating, stop_soaking, stop_grid, stop_early, stop_without_guard, tripped_whole, waiting, normal, weak, strong, stronger, heaters, fuel_late, old_vacuum, slow_game, player_4x, pause, drop_heating, drop_soaking, wait_city, crash, other_save, bad_bay,
+TESTS = [program, hand_over, no_autopilot, stop_heating, stop_soaking, stop_grid, stop_early, stop_without_guard, tripped_whole, waiting, normal, weak, strong, stronger, heaters, fuel_late, late_light, old_vacuum, slow_game, player_4x, pause, drop_heating, drop_soaking, wait_city, crash, other_save, bad_bay,
          surge, surge_4x, driver_dies, guard_dies, torn_files, pump, hot_bank, lost_turbine]
 
 

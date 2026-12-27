@@ -100,6 +100,8 @@ class HotDriver(fast.FastDriver):
         if self.slow_only or self.online is not None or (self.folder / guard.TRIP).exists():
             return 1
         if self.rods == "fuel":
+            if self.switches and self.switches[0][0] == drive.EXTERNAL and self.supply_since > 0:
+                return 4  # the light of the external power is not green yet: it took a minute once, with nothing else to do
             if self.switches or self.load_since is None:
                 return 1
             tried = self.fuel_is_in() or self.now - self.load_since > 12
@@ -160,6 +162,8 @@ class HotDriver(fast.FastDriver):
         if not self.powered or str(self.r.get("CORE_OPERATION_MODE")).upper() not in ("1", "1.0", "NOMINAL"):
             return
         if self.load_since is None:
+            if not one:  # still slowing down after the wait for external power
+                return
             self.load_since = self.now
         ptemp, press = self.v("PRESSURIZER_TEMPERATURE"), self.v("PRESSURIZER_PRESSURE")
         full = None not in (ptemp, press) and ptemp >= FULL_PRESSURE and press >= 150
