@@ -173,6 +173,23 @@ def holding(worth, bar):
     check("  at 4x it holds and pulls no rods", not s.tripped and not out and 300 < min(column(s, 0)) and max(column(s, 0)) < 330 and min(column(s, 3)) > 32000 and max(column(s, 4)) < 39500, spread(s, 300))
 
 
+def bigger_pumps(worth):
+    """Feed pumps of 135 and rods up to twice as strong as the strongest ones measured."""
+    def refit(s, low=False):
+        s.size = (135,) * 3
+        for i in range(3): s.now[FEED.format(i)] = s.want[FEED.format(i)] = 27.0
+        if low: s.water = [22300.0, 23900.0, 25700.0]
+    s, log = run(3000, xenon, worth=worth, setup=refit)
+    check(f"feed pumps of 135 and rods worth {worth}: holds", not s.tripped and 312 < min(column(s, 0)) and max(column(s, 0)) < 324 and 34500 < min(column(s, 3)) and max(column(s, 4)) < 37500 and rods_ok(s), spread(s, 600))
+    s, log = run(3000, at(300, lambda s: set_target(s, core_temp=330)), worth=worth, setup=refit)
+    check("  a higher target doesn't overshoot or put the core out", not s.tripped and 316 < min(column(s, 0)) and max(column(s, 0)) < 338 and rods_ok(s), spread(s, 600))
+    s, log = run(3000, at(300, lambda s: set_target(s, core_temp=312)), worth=worth, setup=refit)
+    check("  a lower one neither", not s.tripped and 304 < min(column(s, 0)) and max(column(s, 0)) < 322, spread(s, 600))
+    s, log = run(3000, worth=worth, setup=lambda s: refit(s, True))
+    feeds = [(t, v) for t, n, v, _ in s.sent if n == FEED.format(0)]
+    check("  fills low water without a rush", not s.tripped and s.water[0] > 25500 and max((abs(b[1] - a[1]) for a, b in zip([(0, 27.0)] + feeds, feeds)), default=0) <= 6, spread(s, 0))
+
+
 def balance():
     def unbalanced(s):
         s.size, s.steam, s.water = (135, 60, 60), [58.0, 66.0, 72.0], [38500.0, 31000.0, 36000.0]
@@ -310,7 +327,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:

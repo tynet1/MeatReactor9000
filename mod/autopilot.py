@@ -235,7 +235,8 @@ class Autopilot:
         self.median = Median()
         self.links = {}  # control that was moved -> (when, where it was)
         self.said, self.next = {}, {}
-        self.rod_step, self.rod_move, self.rod_limit = 0.1, None, None
+        self.rod_step, self.rod_move, self.rod_limit = 0.05, None, None  # small until it has seen what a step does
+        self.shove, self.shoved_at, self.shoved_rate = 0.0, -1e9, 0.0
         self.no_rods_out_until = 0.0
         self.alarms_at_start = None
         self.guard_seen = wall()
@@ -458,8 +459,15 @@ class Autopilot:
         since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
         if rate is None:
             return
-        if (core > CORE_HOT or core > aim + 12 and rate > 0 or rate > 0.3) and since > 10:
-            self.move_rods(c, 0.5, rate, 0, f"core {core:.1f} C, rising {rate * 60:.1f} a minute")
+        too_hot = core > CORE_HOT or core > aim + 12 and rate > 0
+        slowing = since < 30 and rate < 0.8 * self.shoved_rate  # the last one works, and the rate looks back 20 s
+        if (too_hot or rate > 0.3 and not slowing) and since > 10:
+            # A full 0.5 puts a core with strong rods out, so a fast rise gets a small one first, and twice as much each time it isn't enough.
+            self.shove = 0.5 if too_hot else min(0.5, self.shove * 2 if self.now - self.shoved_at < 30 else 2 * self.rod_step)
+            if not too_hot and since < 45 and self.rod_move and self.rod_move[3] < 0:  # its own last step did this: take that back, and take smaller ones
+                self.shove, self.rod_step = -self.rod_move[3], max(0.02, self.rod_step / 2)
+            self.shoved_at, self.shoved_rate = self.now, rate
+            self.move_rods(c, round(self.shove, 2), rate, 0, f"core {core:.1f} C, rising {rate * 60:.1f} a minute")
             return
         if since < 45:
             return
@@ -467,7 +475,7 @@ class Autopilot:
         if self.live and self.rod_move and self.rod_move[2]:  # what did the last step do?
             did = (rate - self.rod_move[1]) / self.rod_move[2]
             self.rod_step = clamp(self.rod_step * (1.5 if did < 0.5 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
-            self.rod_move = (*self.rod_move[:2], 0)
+            self.rod_move = (*self.rod_move[:2], 0, self.rod_move[3])
         off = want - rate
         if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01:
             return
@@ -491,7 +499,7 @@ class Autopilot:
         to = round(clamp(c.order + by, 0, 100), 2)
         if to != c.order:
             self.move(c, to, c.order, why)
-            self.rod_move = (self.now, rate, wanted)
+            self.rod_move = (self.now, rate, wanted, by)
 
     def dials(self, kind, reading, loops, wanted):
         """Turns the dial of each loop, or all of them alike by the average when they are linked at the panel or stood alike at the start."""
@@ -562,7 +570,7 @@ class Autopilot:
         off = aim - x["water"]
         want = 0 if abs(off) < 300 else clamp((off - (300 if off > 0 else -300)) / 250, -6, 6)  # litres a second
         step = (want - rate) / (FEED_GAIN * (x["feed_size"] or 100) / 100)
-        most = 12 if x["water"] < 28000 else 5
+        most = (12 if x["water"] < 28000 else 5) * min(1, 60 / (x["feed_size"] or 60))  # set on a pump of 60; a bigger one brings more cold water a point
         to = clamp(round(c.order + clamp(step, -most, most)), 1, 100)
         why = f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}"
         if all_alike:
