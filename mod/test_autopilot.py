@@ -216,6 +216,19 @@ def your_hands():
     check("you turn a bypass: that one is yours, the rest stays held", list(s.pilot.free) == [BYPASS.format(1)] and s.now[BYPASS.format(1)] == 40 and s.pilot_on, s.pilot.free)
     s, log = run(900, at(300, lambda s: s.want.update({RODS: 66.4})))
     check("you move the rods: they are yours", list(s.pilot.free) == [RODS] and not [1 for t, n, *_ in s.sent if n == RODS and t > 303])
+    needs = []
+    def out(i, s):
+        if i == 300: s.want.update({RODS: 62.0})
+        needs.append((s.core, s.pilot.need))
+    s, log = run(900, out)
+    first = next((c for c, n in needs if n and "rods are yours" in n), None)
+    check("  pulled out so far that the core heats up: it says so early", first is not None and first < 330 and not any(n for _, n in needs[:300]), (first, round(max(c for c, _ in needs))))
+    s, log = run(300, lambda i, s: set_target(s, core_temp=320) if i == 10 else None, setup=lambda s: s.over.update(CORE_TEMP=298.0))
+    moves = [v for _, n, v, *_ in s.sent if n == RODS]
+    check("a core that stands still far below its target: the rods come out 0.05, 0.1, then 0.2 at a time", [round(a - b, 2) for a, b in zip([66.0] + moves, moves)][:4] == [0.05, 0.1, 0.2, 0.2], moves)
+    s, log = run(60, setup=lambda s: s.over.update(RESISTOR_BANKS_JSON='{"resistors":{"a":{"IsInstalled":1,"Temperature":82}}}'))
+    first = [(n, v) for t, n, v, *_ in s.sent if t < 3 and n.startswith("MSCV")]
+    check("a bank at 82 C when it starts: a main valve goes to the least at once, and all are off the grid soon", s.tripped and first and first[0][1] == 3 and all(s.breaker), first)
     def twice(i, s):
         if i == 300: s.want.update({FEED.format(0): 70.0})
         if i == 600: set_target(s, water__1=35000)
@@ -269,6 +282,8 @@ def power_against_efficiency():
     check("  it says when an alarm holds efficiency back", "efficiency waits: alarm" in str(needs[-1]), needs[-1])
     s, log = run(100, setup=lambda s: (setattr(s, "pump_size", 4500), s.now.update({PUMP.format(1): 9.0}), s.want.update({PUMP.format(1): 9.0})))
     check("  and warns of a core pump that runs too slowly", "core pump 2 runs too slowly" in str(s.pilot.need), s.pilot.need)
+    s, log = run(100, setup=lambda s: (s.now.update({PUMP.format(1): 40.0}), s.want.update({PUMP.format(1): 40.0})))
+    check("  but not of a small one at 40 %, which the game accepts", s.pilot.need is None, s.pilot.need)
 
 
 def a_loop_joins():

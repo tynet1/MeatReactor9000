@@ -177,6 +177,8 @@ class Guard:
             i = max(on, key=lambda i: loops[i]["valve"])
             valve, bypass = loops[i]["valve"], loops[i]["bypass"] or 0
             by = max(1, round(valve * 0.3))
+            if hottest > BANK_MAX:  # it burns through within seconds
+                by = max(1, round(valve) - autopilot.VALVE_LEAST)
             to = max(autopilot.VALVE_LEAST, round(valve) - by)
             self.log.write("BANKS_HOT_less_power", bank=hottest, loop=i + 1, valve=to)
             self.order(VALVE.format(i), to, every=0)
