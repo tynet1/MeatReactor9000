@@ -104,3 +104,9 @@ Keep both an all-eligible-runs summary (failures retained) and an explicitly lab
 The smoke fixture is deliberately trivial (four synthetic UI-status observations) for wiring validation, not a measure of intelligence. Its proposed per-run cap is $1 and is not authorization to spend.
 
 This is a proposed specification, not a working runner. All numeric defaults and the categorical first benchmark are design choices for review. No live game or paid API calls are needed to review this protocol.
+
+## Scripted 1× cold-start baseline
+
+The [cold-start procedure](mod/README.md#1x-cold-start-benchmark) is an exploratory live baseline for the fictional game. Use the same local save bytes, game build, and mod revision across trials. Record the save checksum separately and restore that copy for each trial. The driver checks the latest loaded filename and expected starting conditions.
+
+The clock starts when the driver first sees the player after loading. Report elapsed real seconds to the first 1 MW of generator output, breaker closure, and completion of five consecutive minutes at 1 MW or more on the grid with no active alarms. A telemetry sampling gap longer than five seconds restarts the hold. The run requires 1× speed and 100% core integrity throughout. Disconnects, grid loss after synchronization, a guard trip, or a run limit of 45 minutes end an attempt without a passing result. Record interruptions and any hands-on intervention separately, since the game cannot attribute every input to an operator.

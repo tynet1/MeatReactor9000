@@ -1,5 +1,5 @@
 """Offline tests of fast.py and fastguard.py on the made-up plant in fast_sim.py."""
-import json, sys
+import json, math, sys
 import fast, guard
 from fast_sim import Clock, Sim, check, mmss, run
 
@@ -92,6 +92,38 @@ check("speed-up refused: three tries, then it stays at 1x", dr.slow_only and "GA
 
 A, B, C = "[NUEVA PARTIDA] Iniciando\n", "7.8: Iniciando la carga de estadisticas: savegame_026_00010.xml\n", "CARGANDO: Finalizada la carga de módulos del juego\n"
 check("save or new game, by the game's log", [fast.from_save(x) for x in ("", A, A + C, A + B, A + B + C, A + B + C + A, A + B + C + A + C)] == [None, None, False, True, True, None, False])
+check("benchmark only uses the latest loaded filename", fast.loaded_save(A + B + C) == "savegame_026_00010.xml" and fast.loaded_save(A + B + C + A + C) is None)
+
+def cold_benchmark(event=None):
+    return run(30, event, driver=fast.ColdStartBenchmark)
+
+sim, dr, log, _ = cold_benchmark()
+passed = dr.marks.get("BENCHMARK_PASSED", 0)
+check("1x benchmark starts, synchronizes, and holds for five minutes", passed >= dr.marks.get("BREAKER_CLOSED", 1e9) + 300 and dr.marks["FIRST_MEGAWATT"] < dr.marks["BREAKER_CLOSED"] and fast.SPEED not in sim.calls and not sim.tripped, dr.marks)
+
+def alarm_after_sync(t, s):
+    if s.s["GENERATOR_2_BREAKER"] is False and not hasattr(s, "connected_at"):
+        s.connected_at = t
+    if hasattr(s, "connected_at"):
+        s.s["ALARMS_ACTIVE"] = "test alarm" if 60 <= t - s.connected_at < 70 else ""
+
+sim, dr, *_ = cold_benchmark(alarm_after_sync)
+check("an alarm restarts the five-minute hold", dr.marks.get("BENCHMARK_PASSED", 0) >= dr.marks.get("BREAKER_CLOSED", 1e9) + 369, dr.marks)
+
+sim, dr, *_ = cold_benchmark(lambda t, s: s.s.update(GAME_SIM_SPEED=2) if t >= 120 else None)
+check("an external speed change invalidates the benchmark", "uninterrupted 1x" in dr.ended and fast.SPEED not in sim.calls and "BENCHMARK_PASSED" not in dr.marks)
+sim, dr, *_ = cold_benchmark(lambda t, s: setattr(s, "down", True) if t >= 120 else None)
+check("telemetry loss invalidates the benchmark", dr.ended == "benchmark lost game telemetry" and "BENCHMARK_PASSED" not in dr.marks)
+
+def breaker_opens(t, s):
+    if s.s["GENERATOR_2_BREAKER"] is False:
+        s.open_at = getattr(s, "open_at", t + 60)
+    if t >= getattr(s, "open_at", math.inf):
+        s.s["GENERATOR_2_BREAKER"] = True
+
+sim, dr, *_ = cold_benchmark(breaker_opens)
+check("grid loss during the hold invalidates the benchmark", dr.ended == "benchmark lost the grid connection" and "BENCHMARK_PASSED" not in dr.marks)
+
 new = Sim(Clock()); new.clock_text(); base = new.read()
 three = json.dumps({f"Loop_{i}": {"Primary_Pump": i > 0, "Turbine": i > 0} for i in range(3)})
 check("new game accepted", fast.not_new(base) == [], fast.not_new(base))

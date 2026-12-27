@@ -189,6 +189,7 @@ def run(minutes, event=None, began=-22, driver=fast.FastDriver, watch=fastguard.
         top = sim.top = outer(dr, log, folder, clock, sim) if outer else dr  # what is ticked: the driver, or a program around it
         sim.hot = 0; sim.low = 39000; sim.tank = 2000; sim.trace = []
         for i in range(int(minutes * 240)):
+            if driver is fast.ColdStartBenchmark and dr.ended: break
             clock.t = i / 4
             before = sim.s["CORE_TEMP"]
             if event: event(clock.t, sim)

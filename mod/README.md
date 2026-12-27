@@ -22,7 +22,7 @@ The repository's [client](../docs/ADAPTER.md) in `src/` stays read-only and does
 | `ClaudeChat.cs`, `ChatMailbox.cs` | Plugin. A window in the game for chatting with Claude |
 | `chat_helper.py`, `start-chat.cmd` | Carries the chat to Claude, with the plant's readings |
 | `AutopilotPanel.cs`, `PanelState.cs` | Plugin. A window in the game for the autopilot |
-| `autopanel.py`, `start-autopilot.cmd` | Starts and stops the autopilot for that window, and passes targets on |
+| `autopanel.py`, `start-autopilot.cmd` | Starts and stops the autopilot and the hot startup for that window, and passes targets on |
 | `build.ps1` | Builds the plugins |
 | `nuc.py` | Shared webserver, mod and log code |
 | `guard.py` | Separate safety process: puts the rods in when the plant leaves its limits |
@@ -182,6 +182,16 @@ A file `stop` in `hot-run` ends the run: rods in, valve shut, breaker open, and 
 
 `power.py 40 --live` takes over from `drive.py`, so don't run both. It also needs the guard.
 
+### 1× cold-start benchmark
+
+Use a fixed cold Sandbox save on the Windows game PC with only loop 3 complete, three fuel blocks still unloaded, and all breakers open. Back up the starting save and restore the same copy for each attempt. Use the exact XML filename from the game's `Player.log` in the command below. Set the saved game to 1× and arrange for a single pilot as described in [CHATGPT.md](CHATGPT.md).
+
+1. At the main menu, start `py -3.12 fastguard.py --live` in one terminal.
+2. In another terminal, run `py -3.12 fast.py --live --benchmark-save YOUR_SAVE.xml`, then load that save in the game. The driver starts the webserver if needed and checks the cold plant before startup.
+3. Leave the controls alone. In `fast-run/fast-log-*.jsonl`, `FIRST_MEGAWATT` and `BREAKER_CLOSED` give the elapsed times. `BENCHMARK_PASSED` records the five-minute hold result. On a pass both scripts finish with the game running at its last settings. The startup driver controls the hold.
+
+For another attempt, remove `fast-run/guard-stop` after the guard has exited. If a run fails, check both logs and the game before rearming. See the [benchmark protocol](../BENCHMARKS.md) for the scoring details. This mode has been tested against the offline game model.
+
 ### Autopilot
 
 Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant twice. Try it without `--live` first: it then only says what it would do.
@@ -209,7 +219,7 @@ You set targets, and it moves the controls that govern them. Without a target it
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
 - **Core pumps** change at 1x only: at most 5 points at a time while the flow is probably at its limit, 2 below that, 20 plant seconds apart, and 1 every 40 seconds once the flow falls. They wait while the core drifts. Pumps of 4,500 bring the same flow from 100% down to 27%, and less below that. So it stops at 28% and goes lower only if you set the target once more. When the core then heats up, it brings them back to full flow by itself, unless you moved them by hand. Going from 16 to 10% at once took one core up 9 °C.
 - **Efficiency** is electric power for the reactor's heat, like the THERMAL EFFICIENCY gauge on the FUEL panel. The webserver doesn't report the heat, so the number is an estimate from the steam flow. It matched two readings of the game's own screen within 3%, both with the core pumps at 100. Leave it off if you want the loops on bypass.
-- **An efficiency target may change your other targets.** Steam that goes through a bypass makes no power. So it closes the bypasses step by step, slows the core pumps as long as the flow stays full, raises the steam targets to 78 bar at the most, lowers the core to 300 °C at the lowest, and then raises the power as far as the resistor banks allow. Water and the tank stay as they are. A target you set after switching it on stays fixed, and `off` puts yours back. It needs `core_temp` and `steam`, works at 1x only and takes an hour or more. The panel marks what it changed with "(auto)".
+- **An efficiency target may change your other targets.** Steam that goes through a bypass makes no power. So it closes the bypasses step by step, slows the core pumps as long as the flow stays full, raises the steam targets to 78 bar at the most, lowers the core to 300 °C at the lowest, and then raises the power as far as the resistor banks allow. Water and the tank stay as they are. While efficiency is under its target, it also keeps the power from going down to a lower target set before. A target you set after switching it on stays fixed, and `off` puts yours back. It needs `core_temp` and `steam`, works at 1x only and takes an hour or more. The panel marks what it changed with "(auto)".
 - **At 2x and 4x** it holds everything but can't pull the rods. It says so when the core is 1.5 °C under its target, and at 3 °C it asks the guard to set 1x.
 
 **The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 15,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
@@ -221,6 +231,8 @@ You set targets, and it moves the controls that govern them. Without a target it
 1. Install the plugin as above. Keep `autopanel.py`, `autopilot.py`, `autoguard.py`, `nuc.py`, `pilot.py` and `start-autopilot.cmd` in one folder.
 2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
 3. Press **F7**. Up and Down pick a line, Left and Right change it, Enter sends it, and Delete makes that line's controls yours. Flying needs a second Enter.
+
+**Hot startup:** if `hot.py` is in the same folder, the panel has a line for it while the autopilot is off. It is for a new Sandbox game only. Turn it to `fly` and press Enter twice. The line at the top shows how it goes and what it needs. `stop` puts the rods in, and it stays until the core has cooled. The panel only starts and stops it; `hot.py` checks the plant and hands it to the autopilot by itself.
 
 While the panel is closed and the autopilot runs, a line at the top of the screen shows it. The autopilot and its guard run in windows of their own, so they go on if the game's panel or its helper stops. The key, the text size and the status line are in `BepInEx\config\local.autopilotpanel.cfg`.
 

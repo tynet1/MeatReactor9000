@@ -2,9 +2,11 @@
 
     py -3.12 fast.py           shows whether it would run here; sends nothing
     py -3.12 fast.py --live    waits at the main menu until a new game runs, then starts the plant
+    py -3.12 fast.py --live --benchmark-save savegame_026_00010.xml
+                               starts the named cold save at 1x and verifies a five-minute hold
 
 fastguard.py --live must already be running. Both keep their files in the folder fast-run. A file called stop there ends this script.
-It runs only in a new Sandbox game with loop 3 alone complete (checked before the first control). It never saves or loads.
+It runs only in a supported cold Sandbox plant with loop 3 alone complete. It never saves or loads.
 Only the tablet, and through it the webserver, is touched before that check. If the game closes or restarts, both scripts end and send nothing.
 
 The core heats by a simple rule, measured on 12/23 with three fuel blocks and the core pump at 50:
@@ -12,7 +14,7 @@ The core heats by a simple rule, measured on 12/23 with three fuel blocks and th
 So the rods are placed for the heating rate that is wanted, and what the core really does corrects the rule.
 Rods move out at 1x only, 0.2 at a time at most, and never past 93.2.
 """
-import collections, json, pathlib, re, subprocess, sys, threading, time, urllib.request
+import argparse, collections, json, pathlib, re, subprocess, sys, threading, time, urllib.request
 import drive, guard, nuc, web_start
 from nuc import is_true, num
 
@@ -62,9 +64,10 @@ class FastDriver(drive.Driver):
     hold, fastest_rise, braking = HOLD, FASTEST_RISE, 22  # C, C per second, and how early it slows down before hold (C per C a second)
     furthest_out, max_mw, too_hot, step_out = FURTHEST_OUT, MAX_MW, 325, 0.2
 
-    def __init__(self, plant, log, folder, mod_call=drive.ModCall, wall=time.time, began=None, web=None, same=lambda: True):
+    def __init__(self, plant, log, folder, mod_call=drive.ModCall, wall=time.time, began=None, web=None, same=lambda: True, clock=None):
         super().__init__(plant, log, folder, mod_call, wall)
-        self.began, self.web, self.same = began if began is not None else wall(), web, same
+        self.clock = clock if clock is not None else wall
+        self.began, self.web, self.same = began if began is not None else self.clock(), web, same
         self.speed_call, self.next_speed, self.want_speed = None, 0.0, 1
         self.was_fast, self.slow_only, self.fast_tries = False, False, 0
         self.seen = collections.deque()  # plant time, core temperature, rods
@@ -84,13 +87,13 @@ class FastDriver(drive.Driver):
 
     def mark(self, name, **data):
         if name not in self.marks:
-            self.marks[name] = round(self.wall() - self.began, 1)
+            self.marks[name] = round(self.clock() - self.began, 1)
             self.log.write(name, real_seconds=self.marks[name], plant=self.r.get("TIME"), **data)
 
     def end(self, why):
         if not self.ended:
             self.ended = why
-            self.log.write("ENDED", why=why, real_seconds=round(self.wall() - self.began), temp=self.v("CORE_TEMP"), rods=self.r.get("RODS_POS_ACTUAL"))
+            self.log.write("ENDED", why=why, real_seconds=round(self.clock() - self.began), temp=self.v("CORE_TEMP"), rods=self.r.get("RODS_POS_ACTUAL"))
 
     def busy(self):
         return bool(super().busy() or self.speed_call)
@@ -358,6 +361,74 @@ class FastDriver(drive.Driver):
             self.mark("BREAKER_CLOSED", mw=(self.v("GENERATOR_2_KW") or 0) / 1000)
 
 
+class ColdStartBenchmark(FastDriver):
+    hold_seconds = 300
+    time_limit = 45 * 60
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.hold_started = None
+        self.stamp_changed = self.clock()
+        self.last_sample = None
+
+    def tick(self, dt):
+        if self.clock() - self.began >= self.time_limit:
+            self.end("benchmark exceeded 45 minutes")
+            return
+        super().tick(dt)
+        if not self.ended and self.v("GAME_SIM_SPEED") != 1:
+            self.end("benchmark requires uninterrupted 1x speed")
+
+    def webserver_down(self):
+        self.end("benchmark lost game telemetry")
+
+    def do_request(self):
+        if not self.same():
+            self.end("benchmark game closed or another save loaded")
+        elif self.v("GAME_SIM_SPEED") != 1:
+            self.end("benchmark requires uninterrupted 1x speed")
+        elif self.v("CORE_INTEGRITY") != 100:
+            self.end("benchmark requires 100% core integrity")
+        elif self.v("TIME_STAMP") is None:
+            self.end("benchmark game clock is unreadable")
+        else:
+            if self.v("TIME_STAMP") != self.stamp:
+                self.stamp_changed = self.clock()
+            if self.clock() - self.stamp_changed > 30:
+                self.end("benchmark game clock stopped advancing")
+        if not self.ended:
+            super().do_request()
+
+    def choose_speed(self, speed):
+        return 1
+
+    def do_breaker(self):
+        super().do_breaker()
+        if self.ended or "BREAKER_CLOSED" not in self.marks:
+            return
+        if self.online is None or str(self.r.get("GENERATOR_2_BREAKER")).strip().lower() not in ("false", "0", "0.0"):
+            self.end("benchmark lost the grid connection")
+            return
+        alarms = self.r.get("ALARMS_ACTIVE")
+        kw = self.v("GENERATOR_2_KW")
+        if not isinstance(alarms, str) or kw is None:
+            self.end("benchmark hold telemetry is incomplete")
+            return
+        now = self.clock()
+        if self.last_sample is not None and now - self.last_sample > 5:
+            self.hold_started = None
+        self.last_sample = now
+        if alarms.strip() or kw < 1000:
+            self.hold_started = None
+            return
+        if self.hold_started is None:
+            self.hold_started = now
+        if now - self.hold_started >= self.hold_seconds and not self.busy() and not (self.folder / guard.TRIP).exists():
+            self.mark("BENCHMARK_PASSED", first_mw_seconds=self.marks.get("FIRST_MEGAWATT"),
+                      grid_seconds=self.marks["BREAKER_CLOSED"], hold_seconds=self.hold_seconds)
+            self.end("benchmark complete")
+
+
 def ask(text):
     """One read-only LIST over HTTP, without a line in the log. The token is never shown."""
     config = (nuc.MOD_DIR.parent / "config" / "local.controlswitch.cfg").read_text(encoding="utf-8-sig")
@@ -376,13 +447,14 @@ def player():
 
 
 GAME_LOG = pathlib.Path.home() / "AppData/LocalLow/Aerilian/Nucleares/Player.log"
+GAME_STARTED = "[NUEVA PARTIDA] Iniciando"
 
 
 def game_id():
     """Which run of the game this is: its process, and how many plants it has started. It changes when the game crashes or another plant is loaded."""
     try:
         tasks = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Nucleares.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10).stdout
-        starts = GAME_LOG.read_text(encoding="utf-8", errors="replace").count("[NUEVA PARTIDA] Iniciando")
+        starts = GAME_LOG.read_text(encoding="utf-8", errors="replace").count(GAME_STARTED)
     except (OSError, subprocess.SubprocessError):
         return None
     return re.findall(r'^"Nucleares\.exe","(\d+)"', tasks, re.M), starts
@@ -390,7 +462,7 @@ def game_id():
 
 def from_save(text):
     """Whether the plant that was started last came from a save, by the game's own log. None while that is not clear yet."""
-    start = text.rfind("[NUEVA PARTIDA] Iniciando")  # written for a new game and for a save alike
+    start = text.rfind(GAME_STARTED)  # written for a new game and for a save alike
     if start < 0:
         return None
     if "Iniciando la carga de estadisticas" in text[start:]:
@@ -398,8 +470,23 @@ def from_save(text):
     return False if "Finalizada la carga de m" in text[start:] else None
 
 
+def loaded_save(text):
+    """The save file named by the most recent game load event."""
+    if from_save(text) is not True:
+        return None
+    start = text.rfind(GAME_STARTED)
+    match = re.search(r"Iniciando la carga de estadisticas:[ \t]*(\S+\.xml)[ \t]*$", text[start:], re.M)
+    return match.group(1) if match else None
+
+
 def main():
-    live = "--live" in sys.argv
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--benchmark-save", metavar="FILENAME", help="exact XML filename shown in the game's load log")
+    args = parser.parse_args()
+    live, benchmark = args.live, args.benchmark_save
+    if benchmark is not None and not re.fullmatch(r"[\w.-]+\.xml", benchmark):
+        parser.error("--benchmark-save takes a save filename ending in .xml")
     FOLDER.mkdir(exist_ok=True)
     log = nuc.Log(FOLDER / f"fast-log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl")
     plant = nuc.Plant(log, live=live)
@@ -412,12 +499,19 @@ def main():
         return
     if player() is not False:
         sys.exit("Arm it at the main menu: a plant is loaded already, or the mod does not answer")
+    menu_game = game_id() if benchmark else None
+    if benchmark and (not menu_game or not menu_game[0]):
+        sys.exit("benchmark cannot identify the running game at the menu")
     for name in ("stop", guard.TEST, drive.CLOSE_FILE, CHECKED, DRIVER_ALIVE):
         (FOLDER / name).unlink(missing_ok=True)
     if (FOLDER / guard.TRIP).exists():
         sys.exit("the guard has tripped: look at it, then start both again")
-    log.write("ARMED_waiting_for_a_new_game")
+    if benchmark:
+        log.write("BENCHMARK_ARMED", save=benchmark, speed=1, hold_seconds=ColdStartBenchmark.hold_seconds)
+    else:
+        log.write("ARMED_waiting_for_a_new_game")
     there, first, told = 0, 0.0, False
+    first_monotonic = 0.0
     while True:
         if (FOLDER / "stop").exists():
             sys.exit("stop file")
@@ -428,38 +522,79 @@ def main():
         there += 1
         if there == 1:
             first = time.time()
+            first_monotonic = time.monotonic()
         if there < 2 or told:
             continue
         text = GAME_LOG.read_text(encoding="utf-8", errors="replace")
         saved = from_save(text)
-        if saved is None and "[NUEVA PARTIDA] Iniciando" in text and time.time() - first > 8:
+        if benchmark:
+            candidate = game_id()
+            actual = loaded_save(text)
+            current_load = candidate and candidate[0] == menu_game[0] and candidate[1] == text.count(GAME_STARTED) and candidate[1] > menu_game[1]
+            if current_load and actual == benchmark:
+                break
+            if (current_load and saved is not None) or time.time() - first > 30:
+                log.write("BENCHMARK_REFUSED", why="the requested save was not loaded", expected=benchmark, actual=actual)
+                sys.exit(1)
+            continue
+        if saved is None and GAME_STARTED in text and time.time() - first > 8:
             saved = False  # a save is named in the log within a second, before the player appears
         if saved is False:
             break
         if saved or time.time() - first > 30:
             told = True
             log.write("NOT_TOUCHED_waiting_for_the_menu", why="a save was loaded" if saved else "the game's log does not say whether this is a new game")
-    began, game = first, game_id()
+    began, game = first, candidate if benchmark else game_id()
     log.write("game_running")
+    if benchmark and game != game_id():
+        sys.exit("benchmark save changed before startup")
     if not web_start.main(plant, log):
         sys.exit("the webserver did not start")
-    r = plant.read()
+    r = plant.read(nuc.NAMES + ["GAME_VERSION"]) if benchmark else plant.read()
     if not game or not game[0] or game != game_id():
         log.write("NOT_THE_SAME_GAME_nothing_sent")
         sys.exit(1)
     why = not_new(r)
+    if benchmark:
+        if num(r.get("GAME_SIM_SPEED")) != 1:
+            why.append("benchmark requires 1x speed")
+        if not str(r.get("GAME_VERSION") or "").strip():
+            why.append("game version is unreadable")
+        try:
+            guard_age = time.time() - float((FOLDER / guard.ALIVE).read_text())
+        except (OSError, ValueError):
+            guard_age = float("inf")
+        if not 0 <= guard_age < 5 or (FOLDER / "guard-stop").exists():
+            why.append("start fastguard.py --live before arming the benchmark")
     if why:
-        log.write("NOT_A_NEW_GAME_nothing_sent", why=why)
+        log.write("BENCHMARK_REFUSED" if benchmark else "NOT_A_NEW_GAME_nothing_sent", why=why)
         sys.exit(1)
-    log.write("new_game", plant=r.get("TIME"), real_seconds=round(time.time() - began, 1))
+    if benchmark:
+        log.write("BENCHMARK_START", save=benchmark, game_version=r["GAME_VERSION"], plant=r.get("TIME"),
+                  real_seconds=round(time.monotonic() - first_monotonic, 1))
+    else:
+        log.write("new_game", plant=r.get("TIME"), real_seconds=round(time.time() - began, 1))
     (FOLDER / DRIVER_ALIVE).write_text(str(time.time()))
     (FOLDER / CHECKED).write_text(json.dumps(game))  # fastguard.py compares it too
-    driver, last = FastDriver(plant, log, FOLDER, began=began, web=lambda: web_start.main(plant, log), same=lambda: game_id() == game), time.monotonic()
-    while not driver.ended:
-        time.sleep(max(0.1, 1 - (time.monotonic() - last)))
-        t = time.monotonic()
-        driver.tick(min(t - last, 5))
-        last = t
+    same = lambda: game_id() == game
+    if benchmark:
+        driver = ColdStartBenchmark(plant, log, FOLDER, began=first_monotonic, clock=time.monotonic, same=same)
+    else:
+        driver = FastDriver(plant, log, FOLDER, began=began, web=lambda: web_start.main(plant, log), same=same)
+    last = time.monotonic()
+    try:
+        while not driver.ended:
+            time.sleep(max(0.1, 1 - (time.monotonic() - last)))
+            t = time.monotonic()
+            driver.tick(min(t - last, 5))
+            last = t
+    except KeyboardInterrupt:
+        if not benchmark:
+            raise
+        driver.end("benchmark interrupted")
+    if benchmark and "BENCHMARK_PASSED" in driver.marks:
+        (FOLDER / "guard-stop").touch()
+        return
     sys.exit(1)
 
 
