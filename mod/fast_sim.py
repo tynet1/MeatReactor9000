@@ -1,6 +1,6 @@
 """A made-up plant for the offline tests of the fast startups. It follows rules fitted to the logs of 12/22 to 12/24; it is a model, not the game."""
 import json, math, pathlib, tempfile
-import fast, fastguard, guard, nuc
+import drive, fast, fastguard, guard, nuc
 
 LOOP3 = json.dumps({f"Loop_{i}": dict.fromkeys(("Primary_Pump", "Secondary_Pump", "Steam_Generator", "Turbine"), i == 2) for i in range(3)})
 PZ = [(15, 1), (140, 2), (188, 9.3), (236, 28), (260, 45), (285, 68), (309, 97), (333, 134), (349, 163), (375, 218)]
@@ -74,7 +74,8 @@ class Sim:
         (self.mods.discard if state == "off" else self.mods.add)(control)
         if control == "PANEL_REFRIGERANTE": s["COOLANT_CORE_CIRCULATION_PUMP_2_STATUS"] = 0
         if control == "PANEL_EVAPORADOR": s["COOLANT_SEC_CIRCULATION_PUMP_2_STATUS"] = 0
-        return {"outcome": "success", "supply_light": "0/1/0"}
+        green = control != drive.EXTERNAL or self.game >= getattr(self, "light_at", 0)
+        return {"outcome": "success", "supply_light": "0/1/0" if green else "1/0/0"}
 
     def mod(self, control, state, timeout): return self.press(control, state)
 

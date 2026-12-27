@@ -36,6 +36,7 @@ class FastGuard(guard.Guard):
         self.stamp, self.down_since, self.out, self.over, self.why = None, None, False, None, None
         self.jobs, self.next = {}, {}
         self.fast = False
+        self.driver_seen = -1e9
 
     def background(self, control, state, seconds=8, every=5):
         """A mod request that must not hold up the polling."""
@@ -59,10 +60,8 @@ class FastGuard(guard.Guard):
             return False
 
     def driver_silent(self):
-        try:
-            return self.wall() - float((self.folder / fast.DRIVER_ALIVE).read_text()) > 10
-        except (OSError, ValueError):
-            return True
+        self.driver_seen = guard.last_seen(self.folder / fast.DRIVER_ALIVE, self.driver_seen)
+        return self.wall() - self.driver_seen > 10
 
     def check(self, r):
         """What is outside the limits, or None."""

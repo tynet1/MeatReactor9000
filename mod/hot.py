@@ -100,6 +100,8 @@ class HotDriver(fast.FastDriver):
         if self.slow_only or self.online is not None or (self.folder / guard.TRIP).exists():
             return 1
         if self.rods == "fuel":
+            if self.switches and self.switches[0][0] == drive.EXTERNAL and self.supply_since > 0:
+                return 4  # the light of the external power is not green yet: it took a minute once, with nothing else to do
             if self.switches or self.load_since is None:
                 return 1
             tried = self.fuel_is_in() or self.now - self.load_since > 12
@@ -160,6 +162,8 @@ class HotDriver(fast.FastDriver):
         if not self.powered or str(self.r.get("CORE_OPERATION_MODE")).upper() not in ("1", "1.0", "NOMINAL"):
             return
         if self.load_since is None:
+            if not one:  # still slowing down after the wait for external power
+                return
             self.load_since = self.now
         ptemp, press = self.v("PRESSURIZER_TEMPERATURE"), self.v("PRESSURIZER_PRESSURE")
         full = None not in (ptemp, press) and ptemp >= FULL_PRESSURE and press >= 150
@@ -396,7 +400,8 @@ class Run:
             self.finish("The game closed or restarted")
             return
         temp = d.cool()
-        need = "" if fresh(self.folder / guard.ALIVE, 15, self.wall) else "The guard is gone: shut main steam valve 3 and open breaker 3"
+        d.guard_seen = guard.last_seen(self.folder / guard.ALIVE, d.guard_seen)
+        need = "" if self.wall() - d.guard_seen < 15 else "The guard is gone: shut main steam valve 3 and open breaker 3"
         self.show("stopping", f"Rods in, cooling down: core {temp:.0f} C" if temp is not None else "Rods in, no readings now", need)
         cold = temp is not None and temp < COOL and is_true(d.r.get("GENERATOR_2_BREAKER"))
         if cold or self.wall() - self.cooling_since > 1800:
