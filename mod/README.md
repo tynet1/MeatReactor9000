@@ -188,7 +188,7 @@ You set targets, and it moves the controls that govern them. Without a target it
 | `tank` | Operational ejector | 700 to 1,800. It aims for 1,250 unless told otherwise |
 
 - **Your hands win.** Move a control and it lets go of that one, and keeps the others. `set` its target again to give it back, or `set <target> off` to take it yourself. Dials that are linked at the panel, or stand alike when it starts, are turned together; a target for one loop, such as `steam.2`, separates the bypasses. Three main valves turned together move about 18 MW a step.
-- **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.1 and learns how strong they are, because that differed about a hundredfold between plants.
+- **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.05 and learns how strong they are, because that differed about a hundredfold between plants.
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
 - **At 2x and 4x** it holds everything but can't pull the rods. It says so when the core is 1.5 °C under its target, and at 3 °C it asks the guard to set 1x.
 
