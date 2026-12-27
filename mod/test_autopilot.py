@@ -327,6 +327,12 @@ def pumps_and_efficiency():
               max(a[1] - b[1] for a, b in zip(moves, moves[1:])) <= (2 if size == 1000 else 5) and abs(s.core - 318) < 5 and max(column(s, 0)) < 328, spread(s, 300))
     s, log = run(3600, lambda i, s: set_target(s, pumps=60) if i == 300 else set_target(s, pumps=100) if i == 1800 else None)
     check("  and back up again", s.now[PUMP.format(0)] == 100 and min(column(s, 0)) > 308, spread(s, 300))
+    edge = {}
+    def lower(i, s):
+        if i == 300: set_target(s, pumps=15)
+        if i == 1500: edge.update(speed=s.now[PUMP.format(0)], need=s.pilot.need); set_target(s, pumps=16)
+    s, log = run(3000, lower, setup=lambda s: setattr(s, "pump_size", 4500))
+    check("  it stops where the flow starts to fall, and goes lower when asked again", edge["speed"] == 28 and "once more" in edge["need"] and s.now[PUMP.format(0)] == 16 and not s.tripped and s.pilot.need is None, (edge, spread(s, 300)))
     s, log = run(1200, at(300, lambda s: set_target(s, pumps__2=60)), speed=4)
     check("  not above 1x, and it says so", not [1 for x in s.sent if "CORE" in x[1]] and "1x" in str(s.pilot.need), s.pilot.need)
     s, log = run(900, at(300, lambda s: s.now.update({PUMP.format(1): 80.0}) or s.want.update({PUMP.format(1): 80.0})))
