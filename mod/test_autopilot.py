@@ -6,7 +6,7 @@ and operational ejector 16 holds the tank. The rods were about a hundred times s
 """
 import concurrent.futures, contextlib, io, json, pathlib, tempfile
 import autoguard, autopilot, nuc
-from autopilot import BYPASS, EJECTOR, FEED, RODS, VALVE
+from autopilot import BYPASS, EJECTOR, FEED, PUMP, RODS, VALVE
 
 
 class Quiet:
@@ -25,10 +25,10 @@ class Sim:
         self.now = {RODS: 66.0, EJECTOR: 16.0}
         for i in range(3):
             on = i in loops
-            self.now.update({VALVE.format(i): 12.0 * on, BYPASS.format(i): 60.0 * on, FEED.format(i): 60.0 * on})
+            self.now.update({VALVE.format(i): 12.0 * on, BYPASS.format(i): 60.0 * on, FEED.format(i): 60.0 * on, PUMP.format(i): 100.0 * on})
         self.want = dict(self.now)
         self.flow = [self.flow_of(i) for i in range(3)]
-        self.size, self.bar = (60, 60, 60), 0.01
+        self.size, self.bar, self.pump_worth, self.pump_size = (60, 60, 60), 0.01, 0.6, 1000
         self.feedback = max(0.3, worth / 60)  # a degree more takes away this much heat
         self.rods0, self.power0 = 66.0, sum(self.flow)
         self.bank, self.capacity, self.demand = 36.0, 818.0, 46.0
@@ -59,7 +59,7 @@ class Sim:
         taken = 0.0
         for i in self.loops:
             self.flow[i] = self.flow_of(i)
-            given = max(0.0, 36 + 1.1 * ((self.core - 318) - (self.steam[i] - 66) * 0.95))
+            given = max(0.0, 1.1 * (min(self.now[PUMP.format(i)] * self.pump_size / 100, 1200) / min(self.pump_size, 1200)) ** self.pump_worth * (33 + (self.core - 318) - (self.steam[i] - 66) * 0.95))
             taken += given
             self.steam[i] = max(1.0, self.steam[i] + (given - self.flow[i]) * self.bar * dt)
             self.water[i] += (self.now[FEED.format(i)] * self.size[i] / 100 - self.flow[i]) * 1.5 * dt
@@ -88,7 +88,7 @@ class Sim:
 
     def read(self, names=None):
         if self.down: raise nuc.Down("made up")
-        r = {"GAME_SIM_SPEED": self.speed, "TIME": "0", "TIME_STAMP": self.stamp0 + self.plant_t / 10, "TIME_DAY": 0, "ALARMS_ACTIVE": "", "CORE_TEMP": self.core, "CORE_PRESSURE": 158.0,
+        r = {"GAME_SIM_SPEED": self.speed, "TIME": "0", "TIME_STAMP": self.stamp0 + self.plant_t / 10, "TIME_DAY": 0, "ALARMS_ACTIVE": "", "CORE_TEMP": self.core, "CORE_FUEL_AVG_TEMPERATURE": self.core + self.power * 45.8 / 218, "CORE_PRESSURE": 158.0,
              "CORE_INTEGRITY": 100, "RODS_QUANTITY": 72, "CONDENSER_PRESSURE": 0.1, "VACUUM_RETENTION_TANK_VOLUME": self.tank, "CONDENSER_VACUUM_PUMP_ACTIVE": True,
              EJECTOR + "_ORDERED": self.want[EJECTOR], "POWER_DEMAND_MW": self.demand, "RES_ABSORPTION_CAPACITY_MW": self.capacity,
              "RES_EFFECTIVELY_DERIVED_ENERGY_MW": max(0.0, sum(self.mw(i) for i in range(3)) - self.demand),
@@ -96,9 +96,8 @@ class Sim:
         r.update({n: self.want[RODS] for n in nuc.BANKS_ORDERED})
         r.update({n: self.now[RODS] for n in nuc.BANKS_ACTUAL})
         for i in range(3):
-            pump = 100.0 * (i in self.loops)
             values = dict(water=self.water[i], steam=self.steam[i], feed_size=self.size[i], valve=self.now[VALVE.format(i)], bypass=self.now[BYPASS.format(i)], feed=self.want[FEED.format(i)],
-                          feed_speed=self.now[FEED.format(i)], core_pump=pump, core_pump_order=pump, rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
+                          feed_speed=self.now[FEED.format(i)], evaporated=self.flow[i], core_pump_size=self.pump_size, core_pump=self.now[PUMP.format(i)], core_pump_order=self.want[PUMP.format(i)], rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
             r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()})
         return {**r, **self.over}
 
@@ -307,6 +306,44 @@ def crashes():
     check("without --live it only says what it would do", not s.sent and not s.mods and log.said("WOULD_MOVE"), len(log.said("WOULD_MOVE")))
 
 
+def asks_for_1x():
+    needs = []
+    def cools(i, s):
+        if i == 300: set_target(s, core_temp=320.5)
+        if i == 600: s.speed = 1
+        needs.append(s.pilot.need)
+    s, log = run(1500, cools, speed=4, setup=lambda s: setattr(s, "xenon", 0.0))
+    check("above 1x it asks for 1x when the core is too cold", "1x" in str(needs[400]) and needs[200] is None, needs[400])
+    check("  and stops asking once the core is back", needs[-1] is None and abs(s.core - 320.5) < 2, (needs[-1], round(s.core, 1)))
+
+
+def pumps_and_efficiency():
+    s, log = run(900)
+    check("the core pumps stay where they were unless you ask", not [1 for x in s.sent if "CORE" in x[1]] and s.pilot.targets["efficiency"] == "off" and abs(s.pilot.efficiency_now - 4.5) < 0.6, s.pilot.efficiency_now)
+    for size in (1000, 4500):
+        s, log = run(3600, at(300, lambda s: set_target(s, pumps=60)), setup=lambda s: setattr(s, "pump_size", size))
+        moves = [(t, v) for t, n, v, _ in s.sent if n == PUMP.format(0)]
+        check(f"core pumps of {size} go to 60 in small steps, and the rods hold the core", not s.tripped and s.now[PUMP.format(0)] == 60 and not s.pilot.free and min(b[0] - a[0] for a, b in zip(moves, moves[1:])) >= 19 and
+              max(a[1] - b[1] for a, b in zip(moves, moves[1:])) <= (2 if size == 1000 else 5) and abs(s.core - 318) < 5 and max(column(s, 0)) < 328, spread(s, 300))
+    s, log = run(3600, lambda i, s: set_target(s, pumps=60) if i == 300 else set_target(s, pumps=100) if i == 1800 else None)
+    check("  and back up again", s.now[PUMP.format(0)] == 100 and min(column(s, 0)) > 308, spread(s, 300))
+    s, log = run(1200, at(300, lambda s: set_target(s, pumps__2=60)), speed=4)
+    check("  not above 1x, and it says so", not [1 for x in s.sent if "CORE" in x[1]] and "1x" in str(s.pilot.need), s.pilot.need)
+    s, log = run(900, at(300, lambda s: s.now.update({PUMP.format(1): 80.0}) or s.want.update({PUMP.format(1): 80.0})))
+    check("  a pump you move is yours", list(s.pilot.free) == [PUMP.format(1)] and not [1 for x in s.sent if "CORE" in x[1]], s.pilot.free)
+    s, log = run(600, setup=lambda s: (s.now.update({PUMP.format(1): 10.0}), s.want.update({PUMP.format(1): 10.0})))
+    check("  one that already runs slowly is left alone", s.pilot.targets["pumps.2"] == "off" and s.now[PUMP.format(1)] == 10)
+
+    for size, worth in ((1000, 5.0), (4500, 5.0), (4500, 80.0)):
+        s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), worth=worth, setup=lambda s: setattr(s, "pump_size", size))
+        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 7 and abs(s.rows[-1][7] - 223) < 25 and max(column(s, 0)) < 326 and
+              max(column(s, 1)) < 74 and min(column(s, 0)) > 308 and min(column(s, 3)) > 33000, f"{s.pilot.efficiency_now} % " + spread(s, 300) + f", bypass {s.now[BYPASS.format(0)]:g}, core pump {s.now[PUMP.format(0)]:g}")
+    s, log = run(5400, at(300, lambda s: set_target(s, efficiency=20)), setup=lambda s: setattr(s, "pump_worth", -0.6))
+    check("  if slower pumps bring more steam, it stops slowing them", not s.tripped and s.now[PUMP.format(0)] >= 85 and max(column(s, 1)) < 78 and any("SLOWER_CORE_PUMP" in k for k in log.kinds()), spread(s, 300) + f", core pump {s.now[PUMP.format(0)]:g}")
+    s, log = run(3600, lambda i, s: set_target(s, efficiency=20) if i == 300 else set_target(s, efficiency="off") if i == 2400 else None)
+    check("  off: it stops closing bypasses", not s.tripped and 60 < min(column(s, 2)) and s.pilot.targets["efficiency"] == "off", spread(s, 300))
+
+
 def commands():
     for name, value, good in (("core_temp", "325", True), ("steam.3", "70", True), ("power", "demand", True), ("power", "hold", True), ("tank", "off", True), ("core_temp", "400", False), ("steam.4", "70", False),
                               ("core_temp.1", "320", False), ("water", "demand", False), ("rods", "50", False), ("steam", "nan", False)):
@@ -327,7 +364,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:

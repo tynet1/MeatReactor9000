@@ -12,8 +12,8 @@ def check(name, ok, show=""):
     failed |= not ok
 
 
-STATE = {"live": True, "core": 325.4, "tank": 1100, "mw": 381.2, "yours": {}, "recent": ["Bypass 1 52 to 53"], "loops": {str(i): {"steam": 70.0 + i, "water": 32600.0} for i in (1, 2, 3)},
-         "targets": {"core_temp": 325.0, "tank": 1250.0, "power": "hold", **{f"steam.{i}": 71.0 for i in (1, 2, 3)}, **{f"water.{i}": 30000 for i in (1, 2, 3)}}}
+STATE = {"live": True, "core": 325.4, "tank": 1100, "mw": 381.2, "yours": {}, "recent": ["Bypass 1 52 to 53"], "loops": {str(i): {"steam": 70.0 + i, "water": 32600.0, "core_pump_order": 100.0} for i in (1, 2, 3)},
+         "efficiency": 2.0, "targets": {"efficiency": "off", "core_temp": 325.0, "tank": 1250.0, "power": "hold", **{f"steam.{i}": 71.0 for i in (1, 2, 3)}, **{f"water.{i}": 30000 for i in (1, 2, 3)}, **{f"pumps.{i}": 100.0 for i in (1, 2, 3)}}}
 
 with tempfile.TemporaryDirectory() as d:
     folder, box = pathlib.Path(d) / "auto", pathlib.Path(d) / "box"
@@ -36,9 +36,13 @@ with tempfile.TemporaryDirectory() as d:
     now(WATCHING); status(live=False)
     check("watching is shown as such", started == [True, False] and "sends nothing" in head())
     (folder / WATCHING).unlink(); now(ALIVE); status()
+    status(need="go to 1x. The core is below its target")
+    check("  what it needs from you is in the line at the top", "FLYING. Needs you: go to 1x" in head(), head())
+    status()
     check("flying: every target has its row", "FLYING" in head() and all(row(k) for k in autopanel.CHOICES) and row("run")[4] == "stop")
     r = row("steam")
     check("  readings of all loops, and the choice in force", r[2:4] == ["71 / 72 / 73", "71"] and r[4].split(",")[int(r[5])] == "71", r[:4])
+    check("  efficiency is off unless you ask, and shows an estimate", row("efficiency")[2:4] == ["about 2", "off"] and row("efficiency")[5] == "0" and row("pumps")[2:4] == ["100 / 100 / 100", "100"], row("efficiency")[:4])
     check("  power starts at hold", row("power")[4].split(",")[int(row("power")[5])] == "hold")
     check("  every row has six parts", all(x.count("|") == 5 for x in p.lines() if x.startswith("row=")))
     p.command("core_temp 330")

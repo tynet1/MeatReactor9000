@@ -16,8 +16,9 @@ from autopilot import ALIVE, FOLDER, GUARD_ALIVE, LAST, STATUS, STOP, TRIP, WATC
 BOX = nuc.GAME_DIR / "BepInEx" / "AutopilotPanel"
 OLD = 10  # seconds after which a command no longer counts
 FRESH = 15
-CHOICES = {"core_temp": range(290, 351), "steam": range(45, 86), "water": range(30000, 39001, 500), "power": ("hold", "demand", *range(20, 401, 10)), "tank": range(700, 1801, 50)}
-LABELS = {"core_temp": "Core, C", "steam": "Steam, bar", "water": "Water, L", "power": "Power, MW", "tank": "Vacuum tank, L"}
+CHOICES = {"core_temp": range(290, 351), "steam": range(45, 86), "water": range(30000, 39001, 500), "power": ("hold", "demand", *range(20, 401, 10)), "tank": range(700, 1801, 50),
+           "pumps": range(15, 101, 5), "efficiency": ("off", *range(3, 36))}
+LABELS = {"core_temp": "Core, C", "steam": "Steam, bar", "water": "Water, L", "power": "Power, MW", "tank": "Vacuum tank, L", "pumps": "Core pumps, %", "efficiency": "Efficiency, %"}
 
 
 def nearest(options, value):
@@ -118,6 +119,8 @@ class Panel:
             head = f"Off: {self.text(LAST)}"
         elif busy and self.wall() - (status.get("t") or 0) > 8:
             head += ", but it has no readings now (paused?)"
+        elif mode == "flying" and status.get("need"):
+            head += f". Needs you: {status['need']}"
         out = ["version=1", f"mode={mode}", f"head={clean(head)}"]
         if self.said:
             out.append(f"said={clean(self.said)}")
@@ -126,7 +129,8 @@ class Panel:
         if busy and status:
             loops = list((status.get("loops") or {}).values())
             each = lambda k, f: " / ".join(f.format(x[k]) if x.get(k) is not None else "?" for x in loops)
-            now = {"core_temp": status.get("core"), "steam": each("steam", "{:.0f}"), "water": each("water", "{:.0f}"), "power": status.get("mw"), "tank": status.get("tank")}
+            now = {"core_temp": status.get("core"), "steam": each("steam", "{:.0f}"), "water": each("water", "{:.0f}"), "power": status.get("mw"), "tank": status.get("tank"),
+                   "pumps": each("core_pump_order", "{:.0f}"), "efficiency": "?" if status.get("efficiency") is None else f"about {status['efficiency']:g}"}
             for name, options in CHOICES.items():
                 keys = [k for k in status["targets"] if k.partition(".")[0] == name]
                 targets = list(dict.fromkeys(status["targets"][k] for k in keys))
@@ -134,11 +138,11 @@ class Panel:
                 controls = [c for k in keys for c in autopilot.Autopilot.governs(k)]
                 if not targets:
                     continue
-                shown = "yours" if targets == ["off"] or len(yours) == len(controls) else " / ".join(t if isinstance(t, str) else f"{t:g}" for t in targets)
+                shown = "off" if name == "efficiency" and targets == ["off"] else "yours" if targets == ["off"] or controls and len(yours) == len(controls) else " / ".join(t if isinstance(t, str) else f"{t:g}" for t in targets)
                 if yours and shown != "yours":
                     shown += " (some yours)"
-                values = [x[name] for x in loops if x.get(name) is not None] if name in autopilot.PER_LOOP else []
-                first = next((t for t in targets if t != "off"), sum(values) / len(values) if values else nuc.num(now[name]))  # yours: starts from the reading
+                values = [x[k] for x in loops for k in ["core_pump_order" if name == "pumps" else name] if x.get(k) is not None] if name in autopilot.PER_LOOP else []
+                first = next((t for t in targets if t != "off" or name == "efficiency"), sum(values) / len(values) if values else nuc.num(now[name]))  # yours: starts from the reading
                 out.append(f"row={name}|{LABELS[name]}|{now[name]}|{shown}|{','.join(map(str, options))}|{nearest(options, first)}")
             out += [f"note={clean(x)}" for x in status.get("recent", [])[-5:]]
         return out

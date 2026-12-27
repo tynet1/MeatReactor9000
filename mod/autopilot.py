@@ -16,6 +16,8 @@
     water       secondary (feed) pump, per loop     30000 to 39000 L
     power       main steam valves, loops on grid    15 to 400 MW, demand or hold
     tank        operational ejector                 700 to 1800
+    pumps       core (primary) pump, per loop       15 to 100 %, in slow steps at 1x
+    efficiency  bypasses and core pumps             3 to 35 %, or off (the start setting). Electric power for the reactor's heat, see README.md
 
 Without a target it holds what it finds when it starts. It doesn't start a plant: drive.py and fast.py do that.
 Move a control yourself and it lets go of that control only. Dials that are linked at the panel, or stand alike, are turned together. Rods come out at 1x only, 0.5 at most at a time.
@@ -27,19 +29,21 @@ from nuc import is_true, num
 FOLDER = nuc.ROOT / "autopilot"
 TARGETS, STOP, ALIVE, GUARD_ALIVE, TRIP, SLOW, STATUS, OVER = "targets.json", "stop", "alive", "guard-alive", "tripped", "slow-down", "status.json", "over"
 WATCHING, LAST = "watching", "last"  # for the panel in the game: a sign of life without --live, and how the last run went
-RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800)}
-PER_LOOP = ("steam", "water")
+RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800), "pumps": (15, 100), "efficiency": (3, 35)}
+PER_LOOP = ("steam", "water", "pumps")
 LOOPS = (0, 1, 2)
 
 RODS, EJECTOR = "RODS_ALL_POS_ORDERED", "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE"
 BYPASS, VALVE, FEED = "STEAM_TURBINE_{}_BYPASS_ORDERED", "MSCV_{}_OPENING_ORDERED", "COOLANT_SEC_CIRCULATION_PUMP_{}_ORDERED_SPEED"
-COMMANDS = {RODS, EJECTOR, *(n.format(i) for n in (BYPASS, VALVE, FEED) for i in LOOPS), *(f"ROD_BANK_POS_{i}_ORDERED" for i in range(9))}
+PUMP = "COOLANT_CORE_CIRCULATION_PUMP_{}_ORDERED_SPEED"
+COMMANDS = {RODS, EJECTOR, *(n.format(i) for n in (BYPASS, VALVE, FEED, PUMP) for i in LOOPS), *(f"ROD_BANK_POS_{i}_ORDERED" for i in range(9))}
 
-NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
+NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_FUEL_AVG_TEMPERATURE CORE_FACTOR COOLANT_CORE_FLOW_OUT CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
 CONDENSER_PRESSURE VACUUM_RETENTION_TANK_VOLUME CONDENSER_VACUUM_PUMP_ACTIVE STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED POWER_DEMAND_MW
 RES_ABSORPTION_CAPACITY_MW RES_EFFECTIVELY_DERIVED_ENERGY_MW RESISTOR_BANKS_JSON""".split() + nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL
 LOOP = {"water": "COOLANT_SEC_{}_LIQUID_VOLUME", "steam": "COOLANT_SEC_{}_PRESSURE", "valve": "MSCV_{}_OPENING_ACTUAL",
         "bypass": "STEAM_TURBINE_{}_BYPASS_ACTUAL", "feed": "COOLANT_SEC_CIRCULATION_PUMP_{}_ORDERED_SPEED", "feed_speed": "COOLANT_SEC_CIRCULATION_PUMP_{}_SPEED", "feed_size": "COOLANT_SEC_CIRCULATION_PUMP_{}_CAPACITY",
+        "evaporated": "STEAM_GEN_{}_EVAPORATED", "core_pump_size": "COOLANT_CORE_CIRCULATION_PUMP_{}_CAPACITY",
         "core_pump": "COOLANT_CORE_CIRCULATION_PUMP_{}_SPEED", "core_pump_order": "COOLANT_CORE_CIRCULATION_PUMP_{}_ORDERED_SPEED",
         "rpm": "STEAM_TURBINE_{}_RPM", "kw": "GENERATOR_{}_KW", "breaker": "GENERATOR_{}_BREAKER"}
 NAMES += [n.format(i) for i in LOOPS for n in LOOP.values()]
@@ -50,6 +54,10 @@ FURTHER_OUT = 3.0  # the rods may go this much further out than where they were 
 VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
+HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
+FLOW_MOST, FLOW_LEAST = 1200, 500  # core flow of one loop: three pumps of 4,500 bring 3,600, so more than this may do nothing (a guess); and the least an efficiency target leaves
+BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
+STEAM_ROOM = 3.0  # bar above the steam target that it lets the pressure rise
 MARGIN = 5.0  # MW above the city's demand
 
 
@@ -236,11 +244,14 @@ class Autopilot:
         self.links = {}  # control that was moved -> (when, where it was)
         self.said, self.next = {}, {}
         self.rod_step, self.rod_move, self.rod_limit = 0.05, None, None  # small until it has seen what a step does
+        self.need = None  # what the player has to do, shown in the game
         self.shove, self.shoved_at, self.shoved_rate = 0.0, -1e9, 0.0
         self.no_rods_out_until = 0.0
         self.alarms_at_start = None
         self.guard_seen = wall()
         self.core_pumps = None
+        self.efficiency_now = None
+        self.slowed = {}  # loop -> when an efficiency target last slowed its core pump, and how often without room for its bypass to close
         self.grid, self.grid_at = None, 0.0
         self.ended = None
         self.recent = collections.deque(maxlen=6)  # for the panel in the game
@@ -298,7 +309,7 @@ class Autopilot:
             if t - when > 25:
                 del self.links[name]
                 continue
-            for kind, reading in ((BYPASS, "bypass"), (VALVE, "valve"), (FEED, "feed")):
+            for kind, reading in ((BYPASS, "bypass"), (VALVE, "valve"), (FEED, "feed"), (PUMP, "core_pump_order")):
                 group = {kind.format(i): i for i in LOOPS}
                 if name not in group:
                     continue
@@ -348,24 +359,28 @@ class Autopilot:
                     self.free.pop(control, None)
                     self.controls.pop(control, None)
                 if which:  # you want them different
-                    self.together[BYPASS if base == "steam" else FEED] = False
+                    self.together[{"steam": BYPASS, "water": FEED, "pumps": PUMP}[base]] = False
+            if base in ("pumps", "efficiency"):
+                self.slowed.clear()
             if base == "core_temp":
                 self.rod_limit, self.rod_move = None, None
             self.log.write("target", name=name, value=value)
         held = {"core_temp": num(r.get("CORE_TEMP")), "tank": 1250.0,
-                "power": "hold"}
-        held.update({f"{k}.{i + 1}": x[k] for i, x in loops.items() if x["running"] for k in PER_LOOP})
+                "power": "hold", "efficiency": "off"}
+        held.update({f"{k}.{i + 1}": x[k] for i, x in loops.items() if x["running"] for k in ("steam", "water")})
+        # Players run some core pumps slower than it would, so those are left alone.
+        held.update({f"pumps.{i + 1}": x["core_pump_order"] if x["core_pump_order"] >= RANGES["pumps"][0] else "off" for i, x in loops.items() if x["running"] and x["core_pump_order"] is not None})
         for key, value in held.items():
             if key not in self.targets and value is not None:
-                self.targets[key] = value if value == "hold" else round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
+                self.targets[key] = value if value in ("hold", "off") else round(clamp(value, *RANGES[key.partition(".")[0]]), 1)
                 self.log.write("holds_what_it_found", name=key, value=self.targets[key])
 
     @staticmethod
     def governs(key):
         base, _, which = key.partition(".")
         if base in PER_LOOP:
-            return [{"steam": BYPASS, "water": FEED}[base].format(int(which) - 1)]
-        return {"core_temp": [RODS], "tank": [EJECTOR], "power": [VALVE.format(i) for i in LOOPS]}[base]
+            return [{"steam": BYPASS, "water": FEED, "pumps": PUMP}[base].format(int(which) - 1)]
+        return {"core_temp": [RODS], "tank": [EJECTOR], "power": [VALVE.format(i) for i in LOOPS], "efficiency": []}[base]
 
     def target(self, key):
         v = self.targets.get(key)
@@ -420,6 +435,8 @@ class Autopilot:
             self.dials(BYPASS, "bypass", {i: x for i, x in running.items() if not (x["on_grid"] and (x["rpm"] or 0) < 2950)}, self.steam)
         if not tripped:
             self.power(r, loops, hold_back)
+            self.efficiency(r, core, speed, running, hold_back)
+            self.pumps(core, speed, running, hold_back)
         self.tank(r, tank, loops)
         self.check_links(r)
         self.show(r, loops, core, tank, speed)
@@ -432,7 +449,8 @@ class Autopilot:
             self.alarms_at_start = alarms
         rate = self.trend.rate("core", 10)
         pumps = [x["core_pump_order"] for x in loops.values()]
-        if self.core_pumps is not None and pumps != self.core_pumps or rate is not None and rate < -0.5:
+        # Its own steps are small enough for the rods to follow.
+        if self.core_pumps is not None and any(abs((a or 0) - (b or 0)) > 5.5 for a, b in zip(pumps, self.core_pumps)) or rate is not None and rate < -0.5:
             # Cold water from another loop took one core down by 50 C in 20 s. It passes, and the core takes off if the rods came out.
             self.no_rods_out_until = self.now + 180
         self.core_pumps = pumps
@@ -443,6 +461,7 @@ class Autopilot:
         return why
 
     def rods(self, r, core, speed, hold_back):
+        self.need = None
         aim = self.target("core_temp")
         each = nuc.banks(r, nuc.BANKS_ORDERED)
         if aim is None or RODS in self.free or not each:
@@ -456,6 +475,11 @@ class Autopilot:
         if self.rod_limit is None:
             self.rod_limit = c.order - FURTHER_OUT
         rate = self.trend.rate("core", max(20, 12 * speed))
+        if core < aim - 1.5 and (rate or 0) < 0.02:
+            if speed > 1:
+                self.need = "go to 1x. The core is below its target, and the rods come out at 1x only"
+            elif c.order - 0.02 < self.rod_limit - 1e-6:
+                self.need = "set the core target again, or lower it. The rods are at the autopilot's limit"
         since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
         if rate is None:
             return
@@ -545,6 +569,8 @@ class Autopilot:
         step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
         if urgent:
             step = 5
+        elif self.target("efficiency") and step > 0 and off > -2 * STEAM_ROOM:
+            step = 0  # efficiency() is closing them
         elif abs(off) < 1.5 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
             step = 0
         to = clamp(round(c.order) + round(clamp(step, -5, 5)), 0, 100)
@@ -575,7 +601,7 @@ class Autopilot:
         why = f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}"
         if all_alike:
             return to, why, 30
-        if abs(step) < 0.6 or to == c.order:
+        if abs(step) < 0.75 or to == c.order:  # at 0.6 it went back and forth by 1 when the balance lay between two whole numbers
             return None
         self.done(f"water{i}", 30)
         return to, why
@@ -648,6 +674,104 @@ class Autopilot:
             if 0 <= round(b.order) - by <= 100:
                 self.move(b, round(b.order) - by, on[j]["bypass"], f"goes with valve {j + 1}")
 
+    def pumps(self, core, speed, loops, hold_back):
+        """Brings the core pumps to their targets, slowly enough for the rods and the bypasses to follow."""
+        ours = {i: self.control(PUMP.format(i), x["core_pump_order"]) for i, x in loops.items() if self.target(f"pumps.{i + 1}") is not None}
+        ours = {i: c for i, c in ours.items() if c}
+        aims = {i: self.target(f"pumps.{i + 1}") for i in ours}
+        if self.together.get(PUMP) and ours:
+            aims = dict.fromkeys(ours, max(aims.values()))
+        steps = {}
+        for i, c in ours.items():
+            if abs(aims[i] - c.order) >= 0.6:
+                most = 5 if (c.order - 5) * (loops[i]["core_pump_size"] or 0) / 100 >= FLOW_MOST else 2  # where the flow probably doesn't change yet
+                steps[i] = clamp(aims[i] - c.order, -most, most)
+        if not steps or not self.ready("pumps"):
+            return
+        if speed > 1:
+            self.need = self.need or "go to 1x. The core pumps change at 1x only"
+            return
+        aim, rate = self.target("core_temp"), self.trend.rate("core", 20)
+        slower = min(steps.values()) < 0
+        if rate is None or hold_back or not all(c.arrived for c in ours.values()):
+            return
+        if slower and (core > CORE_HOT - 6 or rate > 0.05 or aim is not None and core > aim + 3) or not slower and (rate < -0.05 or aim is not None and core < aim - 4):
+            self.tell("core_pumps_wait_for_the_core", every=300, core=round(core, 1), a_minute=round(rate * 60, 1))
+            return
+        for i, step in steps.items():
+            self.move(ours[i], round(ours[i].order + step, 1), loops[i]["core_pump_order"], f"target {aims[i]:g}")
+        self.done("pumps", 20)
+
+    def efficiency(self, r, core, speed, loops, hold_back):
+        """Electric power for the reactor's heat, in percent, and one step towards its target.
+
+        Steam that goes past the turbines makes heat and no power. So it closes the bypasses, as far as the steam pressure allows, and the rods
+        go in to hold the core. Once the pressure is at its limit, a slower core pump brings that loop less heat. The turbines keep their steam."""
+        steam = sum(x["evaporated"] or 0 for x in loops.values())
+        made = sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000
+        self.efficiency_now = round(min(100 * made / (HEAT * steam), 99.0), 1) if steam > 1 else None
+        goal = self.target("efficiency")
+        if goal is None or self.efficiency_now is None or self.efficiency_now >= goal or not self.ready("efficiency"):
+            return
+        aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
+        if aim is None or RODS in self.free:
+            self.need = self.need or "give the autopilot the core temperature too. Efficiency needs the rods"
+            return
+        if speed > 1:
+            self.need = self.need or "go to 1x. Efficiency changes at 1x only"
+            return
+        if rate is None or hold_back or core > aim + 2 or abs(rate) > 0.04:
+            return  # the rods come first
+        ours = {i: self.controls.get(BYPASS.format(i)) for i in loops if self.target(f"steam.{i + 1}") is not None}
+        ours = {i: c for i, c in ours.items() if c and c.arrived and loops[i]["steam"] is not None}
+        over = {i: loops[i]["steam"] - self.target(f"steam.{i + 1}") for i in ours}
+        linked = self.together.get(BYPASS) and len(ours) > 1
+        if linked:
+            over = dict.fromkeys(ours, max(over.values()))
+        close = [i for i, c in ours.items() if c.order > BYPASS_LEAST and over[i] < STEAM_ROOM and (self.trend.rate(f"steam{i}", 30) or 0) < 0.03]
+        if close:
+            for i in close:
+                self.slowed.pop(i, None)
+                c = ours[i]
+                self.move(c, max(round(c.order) - (2 if c.order > 20 else 1), BYPASS_LEAST), loops[i]["bypass"], f"efficiency {self.efficiency_now:g} %, target {goal:g}")
+            self.done("efficiency", 45)
+            return
+        slow = []
+        for i, c in ours.items():
+            pump, x = self.controls.get(PUMP.format(i)), loops[i]
+            if c.order <= BYPASS_LEAST or over[i] < STEAM_ROOM or not pump or not pump.arrived or self.target(f"pumps.{i + 1}") is None:
+                continue
+            size = x["core_pump_size"] or 1000
+            if abs(pump.order - self.target(f"pumps.{i + 1}")) > 0.6 or pump.order <= self.slowest_pump(size):
+                continue
+            if pump.order * size / 100 > FLOW_MOST * 1.05:  # down to where the flow starts to change
+                slow.append(i)
+                continue
+            when, times = self.slowed.get(i, (-1e9, 0))
+            if self.now - when < 90:
+                continue
+            if times >= 5:
+                self.tell(f"SLOWER_CORE_PUMP_{i + 1}_DOES_NOT_LOWER_THE_STEAM", every=600, steam=round(x["steam"], 1))
+                continue
+            slow.append(i)
+        for i in slow:
+            order, size = self.controls[PUMP.format(i)].order, loops[i]["core_pump_size"] or 1000
+            if order * size / 100 > FLOW_MOST * 1.05:
+                self.targets[f"pumps.{i + 1}"] = round(max(FLOW_MOST * 100 / size, self.slowest_pump(size)))
+            else:
+                self.slowed[i] = (self.now, self.slowed.get(i, (0, 0))[1] + 1)
+                self.targets[f"pumps.{i + 1}"] = max(self.slowest_pump(size), round(order) - 2)
+        if slow:
+            self.log.write("efficiency_slows_core_pumps", loops=[i + 1 for i in slow], efficiency=self.efficiency_now, target=goal)
+            self.done("efficiency", 45)
+        elif all(c.order <= BYPASS_LEAST or over[i] >= STEAM_ROOM and self.now - self.slowed.get(i, (-1e9,))[0] >= 90 for i, c in ours.items()):
+            self.tell("NO_MORE_EFFICIENCY_this_way", every=900, now=self.efficiency_now, target=goal, note="more power makes more of it, or a lower core_temp")
+
+    @staticmethod
+    def slowest_pump(size):
+        """The slowest an efficiency target runs a core pump of this size."""
+        return min(100, max(RANGES["pumps"][0], round(FLOW_LEAST * 100 / size)))
+
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)
         spinning = any((x["rpm"] or 0) > 2900 for x in loops.values())  # this ejector runs on turbine steam
@@ -668,19 +792,19 @@ class Autopilot:
             return
         self.said["status"] = self.wall()
         state = {"plant": r.get("TIME"), "speed": speed, "core": round(core, 1), "rods": min(nuc.banks(r) or [-1]), "tank": tank and round(tank),
-                 "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"),
-                 "loops": {i + 1: {k: x[k] and round(x[k], 1) for k in ("steam", "water", "valve", "bypass", "feed")} for i, x in loops.items() if x["running"]}}
+                 "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"), "efficiency": self.efficiency_now, "fuel": num(r.get("CORE_FUEL_AVG_TEMPERATURE")), "core_factor": num(r.get("CORE_FACTOR")), "core_flow": num(r.get("COOLANT_CORE_FLOW_OUT")),
+                 "loops": {i + 1: {k: x[k] and round(x[k], 1) for k in ("steam", "water", "valve", "bypass", "feed", "core_pump_order", "evaporated")} for i, x in loops.items() if x["running"]}}
         if self.wall() - self.said.get("state", -1e9) >= 30:
             self.said["state"] = self.wall()
             self.log.write("state", **state)
-        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, "recent": list(self.recent), **state})
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "yours": self.free, "need": self.need, "recent": list(self.recent), **state})
 
 
 def plain(name):
     """A control's name in words."""
     if name in (RODS, EJECTOR):
         return "rods" if name == RODS else "ejector"
-    kind = "bypass" if "BYPASS" in name else "main valve" if "MSCV" in name else "feed pump"
+    kind = "bypass" if "BYPASS" in name else "main valve" if "MSCV" in name else "core pump" if "CORE" in name else "feed pump"
     return f"{kind} {int(next(c for c in name if c.isdigit())) + 1}"
 
 

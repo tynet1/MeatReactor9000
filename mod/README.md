@@ -169,7 +169,7 @@ It runs at 4x only while the core has no fuel, and at 2x while the core is stead
 
 ### Autopilot
 
-Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant for 20 minutes at 1x. Try it without `--live` first: it then only says what it would do.
+Holds a plant that is already on the grid, with one to three loops. It doesn't start one, and it never saves or loads. It has flown one three-loop plant twice. Try it without `--live` first: it then only says what it would do.
 
 ```
 py -3.12 autopilot.py run            watch only
@@ -186,17 +186,21 @@ You set targets, and it moves the controls that govern them. Without a target it
 | `water`, or `water.1` to `water.3` | Feed pump of each loop | 30,000 to 39,000 L |
 | `power` | Main steam valves of the loops on the grid | 15 to 400 MW in total, `demand` for the city's demand plus 5 MW, or `hold`: only down, when steam or the resistor banks need it |
 | `tank` | Operational ejector | 700 to 1,800. It aims for 1,250 unless told otherwise |
+| `pumps`, or `pumps.1` to `pumps.3` | Core (primary) pump of each loop | 15 to 100 %. It leaves them where they are unless you ask |
+| `efficiency` | Bypasses, then core pumps | 3 to 35 %, or `off`, which is the start setting |
 
 - **Your hands win.** Move a control and it lets go of that one, and keeps the others. `set` its target again to give it back, or `set <target> off` to take it yourself. Dials that are linked at the panel, or stand alike when it starts, are turned together; a target for one loop, such as `steam.2`, separates the bypasses. Three main valves turned together move about 18 MW a step.
 - **Rods** come out only at 1x, by 0.5 at most, 45 plant seconds apart, and no more than 3 points past where it took them. Setting `core_temp` again allows 3 more. It starts with steps of 0.05 and learns how strong they are, because that differed about a hundredfold between plants.
 - **It holds back** (no rods out, no more power) during a new alarm, poor vacuum, or after a coolant pump changes. It takes at most 40% of the listed resistor capacity, and gives up power when a bank passes 45 °C.
+- **Core pumps** change at 1x only: at most 5 points at a time while the flow is probably at its limit, 2 below that, 20 plant seconds apart. They wait while the core drifts.
+- **Efficiency** is electric power for the reactor's heat, like the THERMAL EFFICIENCY gauge on the FUEL panel. The webserver doesn't report the heat, so the number is an estimate from the steam flow. It matched two readings of the game's own screen within 3%, both with the core pumps at 100. Steam that goes through a bypass makes no power, so with a target it closes the bypasses step by step, lets the steam pressure rise 3 bar over its target, and then slows the core pumps. The rods go in to hold the core. It needs `core_temp` and `steam`, works at 1x only, and says when it can't get further. Leave it off if you want the loops on bypass.
 - **At 2x and 4x** it holds everything but can't pull the rods. It says so when the core is 1.5 °C under its target, and at 3 °C it asks the guard to set 1x.
 
 **The guard** puts the rods in above 370 °C, 215 bar or a rise of 2 °C a second, when a coolant pump fails, integrity falls, a steam generator is under 15,000 L or a resistor bank is over 60 °C. Then it switches external power on, shuts the main steam valves and opens the breakers. Without a shutdown, it takes a slowing turbine off the grid before its generator breaks.
 
 **When it stops:** `autopilot.py stop` sends nothing more and leaves the plant at its last settings. If the autopilot crashes, the guard goes to 1x and keeps watching until you move a control. If the game closes, reading simply fails, and if another save is loaded both end without sending anything. If the guard dies, the autopilot ends. After a trip, delete `autopilot/tripped` before the next run.
 
-**In the game:** `AutopilotPanel.dll` adds a window for all of this. It hasn't been used in the game yet.
+**In the game:** `AutopilotPanel.dll` adds a window for all of this. 
 
 1. Install the plugin as above. Keep `autopanel.py`, `autopilot.py`, `autoguard.py`, `nuc.py`, `pilot.py` and `start-autopilot.cmd` in one folder.
 2. Start the game and its webserver, then double-click `start-autopilot.cmd` and leave it open.
@@ -224,9 +228,9 @@ In the game, on V 2.2.26.229:
 | `drive.py` | A new game to the grid without hands in 23 min 44 s, stopped and fixed three times on the way | A start in one go with this version |
 | `fast.py`, `fastguard.py` | One start in one go: first power 5 min 31 s, on the grid 9 min 42 s | Every safety trip, and stopping after a game crash |
 | `pilot.py` | | Everything |
-| `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself | The rods, main valves, new targets, a guard shutdown, 2x and 4x, and the fixes made after that flight |
+| `autopilot.py`, `autoguard.py` | On 2026-12-26, 20 minutes at 1x on three loops: refilled the steam generators by 4,000 to 7,000 L, held steam and the tank, and handed back. The core stayed within 1.1 °C by itself. The same evening, over 20 minutes on stronger fuel and bigger pumps, at 1x and 4x, with new targets from the panel: power went from 340 to 103 MW, and the core stayed between 317 and 322 °C | Larger rod moves, a guard shutdown, the core pumps, efficiency, and the fixes made after that flight |
 | `power.py` | Holding 40 MW, and 20 MW. An earlier version climbed from 24 to 40 MW in 20 minutes | The climb in this version |
-| AutopilotPanel and `autopanel.py` | | Everything. The window itself has never been drawn |
+| AutopilotPanel and `autopanel.py` | The window, starting a flight and changing targets | Stopping, giving a control back, and what the panel says after a trip |
 | ClaudeChat and `chat_helper.py` | The window, answers from Claude in 3 to 5 seconds, live readings and the history file, and the player stays still while typing | How trends and errors are handled |
 | `guard.py` | Put the rods in at 371 °C, and linked rod banks that didn't follow | Its watch on loops 1 and 2 |
 
