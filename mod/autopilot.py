@@ -529,18 +529,21 @@ class Autopilot:
         if since < 45:
             return
         want = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
+        cooling = core > aim + 1.5 and "core_temp" in self.changed()  # on purpose, for an efficiency target
+        if cooling:
+            want = min(want, -0.03)
         if self.live and self.rod_move and self.rod_move[2]:  # what did the last step do?
             did = (rate - self.rod_move[1]) / self.rod_move[2]
             self.weak = self.weak + 1 if did < 0.5 else 0
             # Larger only after two weak ones: the core's answer to a step was still growing after 45 seconds.
             self.rod_step = clamp(self.rod_step * (1.5 if self.weak == 2 else 0.6 if did > 1.5 else 1), 0.02, 0.5)
             self.weak %= 2
-            if did < 0.5 and aim - core > 3 and abs(rate) < 0.015 and self.rod_step < 0.2:
+            if did < 0.5 and (aim - core > 3 or cooling) and abs(rate) < 0.015 and self.rod_step < 0.2:
                 # Far below its target and standing still: steps of 0.05 once did nothing for minutes, until the player pulled the rods out too far.
                 self.rod_step, self.weak = min(0.2, self.rod_step * 2), 0
             self.rod_move = (*self.rod_move[:2], 0, self.rod_move[3])
         off = want - rate
-        if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01:
+        if abs(aim - core) < 1.5 and abs(rate) < 0.015 or abs(off) < 0.01 or cooling and -0.06 < rate < want:
             return
         why = f"core {core:.1f} C, changing {rate * 60:+.1f} a minute, target {aim:g}"
         if off < 0:
@@ -818,7 +821,8 @@ class Autopilot:
         if speed > 1:
             self.need = self.need or "go to 1x. Efficiency changes at 1x only"
             return
-        if rate is None or hold_back or core > aim + 2 or not -0.06 < rate < 0.04:
+        yours = nuc.num((self.before or {}).get("core_temp"))  # a target it lowered itself is no reason to wait
+        if rate is None or hold_back or core > max(aim, yours or 0) + 2 or not -0.06 < rate < 0.04:
             return  # the rods come first
         ours = {i: self.controls.get(BYPASS.format(i)) for i in loops if self.target(f"steam.{i + 1}") is not None}
         ours = {i: c for i, c in ours.items() if c and c.arrived and loops[i]["steam"] is not None}
@@ -829,7 +833,8 @@ class Autopilot:
         high = {i: over[i] >= STEAM_ROOM or loops[i]["steam"] > max(self.target(f"steam.{i + 1}"), STEAM_MOST) + 1 for i in ours}
         if linked:
             high = dict.fromkeys(ours, any(high.values()))
-        cooler = self.cool_down(core, aim, goal) if any(c.order > BYPASS_LEAST + 5 for c in ours.values()) else None
+        sags = any(v < -3 for v in over.values())  # a still cooler core would make even less steam
+        cooler = self.cool_down(core, aim, goal) if not sags and any(c.order > BYPASS_LEAST + 5 for c in ours.values()) else None
         close = [i for i, c in ours.items() if c.order > BYPASS_LEAST and not high[i] and (self.trend.rate(f"steam{i}", 30) or 0) < 0.03]
         if close:
             for i in close:
@@ -851,13 +856,13 @@ class Autopilot:
             self.done("efficiency", 45)
             self.doing = "slowing the core pumps"
         elif all(c.order <= BYPASS_LEAST or high[i] for i, c in ours.items()):
-            self.widen(core, made, goal, [i for i, c in ours.items() if c.order > BYPASS_LEAST])
+            self.widen(core, made, goal, [i for i, c in ours.items() if c.order > BYPASS_LEAST], sags)
 
     def cool_down(self, core, aim, goal):
         """A cooler core makes less heat. While much steam still goes past the turbines, its target falls along with the other steps. Returns the target if it is on its way."""
         if "core_temp" in self.fixed or aim <= CORE_LEAST:
             return None
-        if self.ready("cooler") and abs(core - aim) < 2:
+        if self.ready("cooler") and abs(core - aim) < 3:
             aim = max(CORE_LEAST, round(aim) - 2)
             self.targets["core_temp"] = aim
             self.log.write("efficiency_changes_a_target", names=["core_temp"], to=aim, efficiency=self.efficiency_now, target=goal)
@@ -865,7 +870,7 @@ class Autopilot:
             self.done("cooler", 60)
         return aim
 
-    def widen(self, core, made, goal, spilling):
+    def widen(self, core, made, goal, spilling, low=False):
         """Changes one more target a little, in the order that costs the plant least: steam pressure, core temperature, then power."""
         def change(keys, to, wait):
             self.log.write("efficiency_changes_a_target", names=keys, to=to, efficiency=self.efficiency_now, target=goal)
@@ -877,7 +882,7 @@ class Autopilot:
         if steam:
             return change(steam, min(STEAM_MOST, round(min(self.targets[k] for k in steam)) + 1), 60)
         aim = self.target("core_temp")
-        if spilling and "core_temp" not in self.fixed and aim > CORE_LEAST:
+        if spilling and "core_temp" not in self.fixed and aim > CORE_LEAST and not low:
             if abs(core - aim) < 1.5:  # one degree after the other
                 change(["core_temp"], max(CORE_LEAST, round(aim) - 1), 90)
             return

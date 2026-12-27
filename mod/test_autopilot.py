@@ -447,6 +447,18 @@ def efficiency_changes_all(size, worth):
     check("  a target you set meanwhile stays", s.pilot.targets["core_temp"] == 318 and s.pilot.targets["power"] == 100 and abs(s.core - 318) < 4 and s.pilot.targets["steam.1"] == 78 and "core temp, power" in str(s.pilot.need), (s.pilot.need, spread(s, 300)))
 
 
+def efficiency_on_one_loop():
+    """The plant of the first real flights with it: one loop, 38 MW, most steam past the turbine."""
+    def small(s):
+        s.now.update({VALVE.format(2): 6.0, BYPASS.format(2): 20.0, PUMP.format(2): 50.0}); s.want.update(s.now)
+        s.flow = [s.flow_of(i) for i in range(3)]
+        s.power0 = s.power = sum(s.flow); s.demand, s.capacity = 20.0, 204.0
+    s, log = run(2100, at(300, lambda s: set_target(s, efficiency=30)), worth=25.0, setup=small, loops=(2,))
+    check("one loop: over 20 % within half an hour, because the rods don't brake the cooling", s.pilot.efficiency_now > 20 and min(column(s, 0)) > 297 and not s.tripped, (s.pilot.efficiency_now, spread(s, 300)))
+    s, log = run(1500, lambda i, s: set_target(s, efficiency=30) if i == 300 else s.over.update(COOLANT_SEC_2_PRESSURE=60.0) if i > 330 else None, worth=25.0, setup=small, loops=(2,))
+    check("  it stops cooling when the steam sags", s.pilot.targets["core_temp"] >= 316, s.pilot.targets["core_temp"])
+
+
 def commands():
     for name, value, good in (("core_temp", "325", True), ("steam.3", "70", True), ("power", "demand", True), ("power", "hold", True), ("tank", "off", True), ("core_temp", "400", False), ("steam.4", "70", False),
                               ("core_temp.1", "320", False), ("water", "demand", False), ("rods", "50", False), ("steam", "nan", False)):
@@ -467,7 +479,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
