@@ -242,6 +242,29 @@ def your_hands():
     check("a new alarm: no rods out", not [1 for a, b in zip(s.sent, s.sent[1:]) if b[1] == RODS and b[0] > 303 and b[2] < min(x[2] for x in s.sent if x[1] == RODS and x[0] <= 303)])
 
 
+def a_loop_joins():
+    """Loop 1 comes onto the grid by hand while the other two are flown alike."""
+    for lower in (True, False):
+        def join(i, s):
+            if i == 600:
+                s.breaker[0], s.rpm[0] = False, 3060.0
+                for name, v in ((VALVE, 5.0), (BYPASS, 40.0)): s.now[name.format(0)] = s.want[name.format(0)] = v
+            if i == 700: set_target(s, power=150 if lower else 330, steam=68)
+        def start(s):
+            s.breaker[0], s.rpm[0] = True, 0.0
+            s.now[VALVE.format(0)] = s.want[VALVE.format(0)] = 0.0
+            s.now[BYPASS.format(0)] = s.want[BYPASS.format(0)] = 72.0
+            for i in (1, 2): s.now[VALVE.format(i)] = s.want[VALVE.format(i)] = 20.0; s.now[BYPASS.format(i)] = s.want[BYPASS.format(i)] = 52.0
+        s, log = run(2400, join, setup=start)
+        jumps = []
+        for name in [n.format(i) for n in (VALVE, BYPASS) for i in range(3)]:
+            values = [v for t, n, v, _ in s.sent if n == name and t > 601]
+            jumps += [abs(b - a) for a, b in zip(values, values[1:])]
+            first = {VALVE.format(0): 5.0, BYPASS.format(0): 40.0}.get(name)
+            if values and first is not None: jumps.append(abs(values[0] - first))
+        check(f"a loop that joins {'before less' if lower else 'before more'} power: no dial jumps to another's setting", max(jumps, default=0) <= 6 and not s.tripped, (max(jumps, default=0), round(s.rows[-1][7]), [s.now[VALVE.format(i)] for i in range(3)], [s.now[BYPASS.format(i)] for i in range(3)]))
+
+
 def protection():
     s, log = run(600, at(300, lambda s: s.rpm.__setitem__(1, 2800.0)))
     check("a turbine slows on the grid: breaker open, valve shut, no scram", s.breaker == [False, True, False] and s.now[VALVE.format(1)] == 0 and not s.tripped, s.mods)
@@ -398,7 +421,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
