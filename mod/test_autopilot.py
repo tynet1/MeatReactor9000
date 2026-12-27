@@ -342,7 +342,7 @@ def pumps_and_efficiency():
 
     for size, worth in ((1000, 5.0), (4500, 5.0), (4500, 80.0)):
         s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), worth=worth, setup=lambda s: setattr(s, "pump_size", size))
-        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 19 and min(s.now[PUMP.format(i)] for i in range(3)) >= 60 and 220 < s.rows[-1][7] < 290 and max(column(s, 0)) < 326 and
+        check(f"efficiency goes up with core pumps of {size}, rods worth {worth}", not s.tripped and not s.pilot.free and s.pilot.efficiency_now > 19 and min(s.now[PUMP.format(i)] for i in range(3)) >= (70 if size == 1000 else 16) and 220 < s.rows[-1][7] < 290 and max(column(s, 0)) < 326 and
               max(column(s, 1)) < 84 and min(column(s, 0)) > 296 and min(column(s, 3)) > 33000, f"{s.pilot.efficiency_now} % " + spread(s, 300) + f", bypass {s.now[BYPASS.format(0)]:g}, core pump {s.now[PUMP.format(0)]:g}")
     s, log = run(7200, at(300, lambda s: set_target(s, efficiency=20)), setup=lambda s: setattr(s, "pump_worth", -0.6))
     check("  and also if slower pumps bring more steam", not s.tripped and s.pilot.efficiency_now > 15 and max(column(s, 1)) < 84, spread(s, 300) + f", core pump {s.now[PUMP.format(0)]:g}")

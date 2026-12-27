@@ -55,8 +55,7 @@ VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
 CORE_HOT = 358.0
 HEAT = 46.5  # MW of reactor heat for each litre of steam a second. Fits two readings of the game's own screen within 3 %, both with the core pumps at 100
-FLOW_MOST, FLOW_LEAST = 1200, 500  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26; and the least an efficiency target leaves
-PUMP_LEAST = 60  # percent: the slowest an efficiency target runs a core pump, so far above the 27 % where the flow of a 4,500 one starts to fall
+FLOW_MOST, FLOW_LEAST = 1200, 700  # core flow of one loop: three pumps of 4,500 brought 3,600 from 100 % down to 27 %, and less at 26; and the least an efficiency target leaves
 BYPASS_LEAST = 3  # percent that an efficiency target leaves open, so that the steam pressure can still be steered both ways
 STEAM_MOST, CORE_LEAST = 78, 300  # how far an efficiency target raises the steam targets, and lowers the core's
 STEAM_ROOM = 3.0  # bar above the steam target that it lets the pressure rise
@@ -719,7 +718,7 @@ class Autopilot:
         steps = {}
         for i, c in ours.items():
             edge = int(FLOW_MOST * 100 / (loops[i]["core_pump_size"] or 1000)) + 2
-            if edge < 100 and aims[i] < edge <= c.order + 0.6 and not self.past_edge:
+            if edge < 100 and aims[i] < edge <= c.order + 0.6 and not self.past_edge and f"pumps.{i + 1}" not in self.changed():
                 aims[i], self.at_edge = edge, self.at_edge or c.order <= edge + 0.6
             if abs(aims[i] - c.order) >= 0.6:
                 most = 5 if (c.order - 5) * (loops[i]["core_pump_size"] or 0) / 100 >= FLOW_MOST else 2  # where the flow probably doesn't change yet
@@ -838,7 +837,7 @@ class Autopilot:
     @staticmethod
     def slowest_pump(size):
         """The slowest an efficiency target runs a core pump of this size."""
-        return min(100, max(PUMP_LEAST, round(FLOW_LEAST * 100 / size)))
+        return min(100, max(RANGES["pumps"][0], round(FLOW_LEAST * 100 / size)))
 
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)
