@@ -4,18 +4,21 @@
 
 Outside its limits it trips: rods in, 1x, external power on, main steam valves shut with the bypasses taking over, and each breaker open
 once its turbine makes no more power. It also acts without a trip: a turbine that slows down with its breaker closed is taken off the
-grid, because that has destroyed a generator, and hot resistor banks get less power.
+grid, because that has destroyed a generator, hot resistor banks get less power, and a steam generator near its limit is vented.
 When the autopilot goes silent it sets the game to 1x and keeps watching the plant as it is, until you move a control or stop it.
 It ends with the autopilot, and when another save is loaded.
 """
 import json, sys, threading, time
 import autopilot, nuc, pilot
-from autopilot import ALIVE, BANK_CUT, BYPASS, GUARD_ALIVE, LOOPS, Median, OVER, RODS, SLOW, STOP, TRIP, VALVE, SaveWatch, Trend, loop, written_time
+from autopilot import ALIVE, BANK_CUT, BYPASS, GUARD_ALIVE, LOOPS, Median, OVER, RODS, SLOW, STOP, TRIP, VALVE, VENT, SaveWatch, Trend, is_true, loop, written_time
 from nuc import num
 
 POLL = 0.5
 CORE_MAX, PRESSURE_MAX, WATER_MIN, RISE_MAX = 370.0, 215.0, 15000.0, 2.0  # C, bar, L, C per second
 RPM_MIN, BANK_MAX = 2950.0, 60.0  # one bank began to fail at 62 C
+STEAM_MAX = 97.0  # bar in a steam generator. The game sounds its alarm at 100, and damage starts at 105
+# The vent took 1.5 bar and about 200 L a second on 2026-12-24, and did not cool the core.
+VENT_OPEN, VENT_SHUT, VENT_WATER = 95.0, 80.0, 20000.0  # bar, bar, L
 NO_POWER_KW = 1500.0
 SILENT = 15.0
 SPEED = ("PLAYER/speed", "NORMAL")
@@ -30,6 +33,7 @@ class Guard:
         self.bad, self.over, self.start, self.shut = 0, None, None, False
         self.jobs, self.next = {}, {}
         self.alive = None  # the last time that could be read: the autopilot may be writing it this moment
+        self.high, self.venting, self.ending = {i: 0 for i in LOOPS}, {}, None  # venting: only the vents it opened itself
         self.slow, self.stopping, self.alone, self.trip_at = {i: 0 for i in LOOPS}, {}, None, None
 
     def due(self, key, every):
@@ -55,7 +59,7 @@ class Guard:
     def order(self, name, value, every=3):
         if self.due(name, every):
             try:
-                self.plant.post(name, f"{value:g}")
+                self.plant.post(name, value if isinstance(value, str) else f"{value:g}")
             except (nuc.Down, RuntimeError) as e:
                 self.log.write("guard_command_failed", name=name, error=str(e))
 
@@ -72,6 +76,8 @@ class Guard:
         if None not in (integrity, self.start["integrity"]) and integrity < self.start["integrity"] - 0.5:
             return f"core integrity fell to {integrity:g}"
         for i, x in loops.items():
+            if x["steam"] is not None and x["steam"] > STEAM_MAX:
+                return f"steam generator {i + 1} is at {x['steam']:.0f} bar"
             if not x["running"]:
                 continue
             if x["water"] is not None and x["water"] < WATER_MIN:
@@ -85,7 +91,9 @@ class Guard:
         """Returns False when it is time to end."""
         t = self.wall()
         if (self.folder / STOP).exists() and (self.trip_at is None or self.shut):
-            self.over = "stopped"
+            self.ending = self.ending or ("stopped", t)
+        if self.ending and (not self.venting or t - self.ending[1] > 10):  # a vent it opened is shut first: it empties the steam generator
+            self.over = self.ending[0]
             return False
         (self.folder / GUARD_ALIVE).write_text(str(t))
         try:
@@ -110,6 +118,9 @@ class Guard:
         for i, x in loops.items():  # a pump that was started later counts from then on
             self.start["pumps"][i] = max(self.start["pumps"][i] or 0, x["core_pump"] or 0)
 
+        self.watch_steam(r, loops, speed)
+        if self.ending:
+            return True
         trip = self.folder / TRIP
         if trip.exists() and self.trip_at is None:
             self.trip_at = t
@@ -124,7 +135,11 @@ class Guard:
 
         self.watch_turbines(loops)
         self.watch_banks(r, loops)
-        return self.watch_autopilot(r, loops, speed)
+        if self.watch_autopilot(r, loops, speed):
+            return True
+        if self.venting:
+            self.ending = self.over, t
+        return bool(self.venting)
 
     def shut_down(self, r, loops, speed):
         each = nuc.banks(r)
@@ -169,6 +184,30 @@ class Guard:
             elif i in self.stopping and not x["on_grid"]:
                 self.log.write("OFF_THE_GRID", loop=i + 1)
                 del self.stopping[i]
+
+    def watch_steam(self, r, loops, speed):
+        """Opens the vent of a steam generator near its limit, and shuts it again soon, because it costs much water."""
+        for i, x in loops.items():
+            steam, water, is_open = x["steam"], x["water"] or 0, is_true(r.get(VENT.format(i)))
+            if steam is None:
+                continue
+            self.high[i] = self.high[i] + 1 if steam > VENT_OPEN else 0
+            if i not in self.venting:
+                if self.high[i] < 2 or water < VENT_WATER or is_open or self.ending:
+                    continue
+                self.venting[i] = True
+                self.log.write("VENTING", loop=i + 1, steam=steam, water=water)
+            if steam < VENT_SHUT or water < VENT_WATER or self.ending:
+                self.venting[i] = False
+            if self.venting[i] and speed > 1:
+                self.mod(*SPEED)
+            if is_open != self.venting[i]:
+                # The server says 200 even when nothing happened, so it goes by the reading, and only sends again after a while.
+                if self.due(f"{VENT.format(i)} {self.venting[i]}", 3):
+                    self.order(VENT.format(i), str(self.venting[i]), every=0)
+            elif not self.venting[i]:
+                del self.venting[i]
+                self.log.write("VENT_SHUT", loop=i + 1, steam=steam, water=water)
 
     def watch_banks(self, r, loops):
         hottest = max((pilot.bank_temperatures(r.get("RESISTOR_BANKS_JSON")) or {"": 0}).values(), default=0)

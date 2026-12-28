@@ -34,6 +34,7 @@ class Sim:
         self.bank, self.capacity, self.demand = 36.0, 818.0, 46.0
         self.power = self.power0
         self.over, self.lose, self.down, self.linked = {}, [], False, False
+        self.vent, self.vents, self.vent_kind, self.surge = [False] * 3, [], "sets", 0.0
         self.rod_factor, self.factor0, self.edge_shift, self.drift, self.poison, self.wobble = None, 3.2, 0.0, 0.0, 0.0, 0.0
         self.sent, self.mods, self.rows, self.mod_works, self.stamp0 = [], [], [], True, 600.0
 
@@ -64,6 +65,8 @@ class Sim:
             taken += given
             self.steam[i] = max(1.0, self.steam[i] + (given - self.flow[i]) * self.bar * dt)
             self.water[i] += (self.now[FEED.format(i)] * self.size[i] / 100 - self.flow[i]) * 1.5 * dt
+            if i == 1: self.steam[i] += self.surge * dt
+            if self.vent[i]: self.steam[i], self.water[i] = max(1.0, self.steam[i] - 1.5 * dt - self.surge * dt), self.water[i] - 200 * dt
             torque = self.now[VALVE.format(i)] * self.steam[i] / 66
             if torque < 1.5: self.rpm[i] = max(0.0, self.rpm[i] - 8 * dt)
         before = self.core
@@ -85,6 +88,11 @@ class Sim:
 
     def post(self, name, value):
         assert name in autopilot.COMMANDS and self.speed, name
+        if "VENT" in name:
+            i = int(name[len("STEAM_GEN_")])
+            self.vents.append((self.plant_t, i, value))
+            if self.vent_kind: self.vent[i] = value == "True" if self.vent_kind == "sets" else not self.vent[i]
+            return
         v = float(value)
         self.sent.append((self.plant_t, name, v, self.speed))
         if name in self.lose:
@@ -111,7 +119,7 @@ class Sim:
         for i in range(3):
             values = dict(water=self.water[i], steam=self.steam[i], feed_size=self.size[i], valve=self.now[VALVE.format(i)], bypass=self.now[BYPASS.format(i)], feed=self.want[FEED.format(i)],
                           feed_speed=self.now[FEED.format(i)], evaporated=self.flow[i], core_pump_size=self.pump_size, core_pump=self.now[PUMP.format(i)], core_pump_order=self.want[PUMP.format(i)], rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
-            r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()})
+            r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()}, **{autopilot.VENT.format(i): self.vent[i]})
         if self.rod_factor and random.random() < 0.05: self.wobble = random.choice((-0.2, -0.1, 0.0, 0.1, 0.2))  # as on 2026-12-28: a step now and then
         if self.rod_factor: r.update(CORE_FACTOR=self.factor(), CORE_FACTOR_CHANGE=2.9, CORE_XENON_CUMULATIVE=self.poison, CORE_TEMP=self.core + self.wobble)
         return {**r, **self.over}
@@ -363,6 +371,32 @@ def protection():
     check("a coolant pump fails: shuts down", s.tripped and s.now[RODS] == 100)
 
 
+def steam_pressure():
+    def surge(until, **changes):
+        def event(i, s):
+            if i == 300:
+                s.surge = 0.8
+                for k, v in changes.items(): setattr(s, k, v)
+            if s.steam[1] > until or s.vents and until < 999: s.surge = 0.0
+        return event
+    s, log = run(700, surge(95.8))
+    check("steam at 95 bar: vented without a shutdown", not s.tripped and [v[1:] for v in s.vents] == [(1, "True"), (1, "False")] and s.vent == [False] * 3 and 64 < min(column(s, 2, 300)) and s.water[1] > 20000, (s.vents, round(max(column(s, 1)), 1), spread(s, 300)))
+    s, log = run(700, surge(95.8, vent_kind="toggles"))
+    check("  also if the command is a toggle", not s.tripped and len(s.vents) == 2 and not any(s.vent))
+    s, log = run(700, surge(95.8), speed=4)
+    check("  at 4x it goes to 1x", s.speed == 1 and s.vents and not any(s.vent))
+    s, log = run(700, surge(999, vent_kind=None))
+    check("  the vent does nothing: shuts down at 97 bar", s.tripped and any(f"at {bar} bar" in log.said("GUARD_TRIPPED")[0]["why"] for bar in (97, 98, 99)) and s.now[RODS] == 100, log.said("GUARD_TRIPPED"))
+    s, log = run(700, surge(95.8, water=[36000.0, 19000.0, 36000.0]))
+    check("  with little water the vent stays shut", not s.vents)
+    s, log = run(700, lambda i, s: (surge(95.8)(i, s), s.vent[1] and s.water[1] > 21000 and s.water.__setitem__(1, 20500.0)))
+    check("  and is shut again when the water gets low", not any(s.vent) and min(column(s, 3, 300)) > 18000, round(min(column(s, 3, 300))))
+    s, log = run(700, lambda i, s: (surge(95.8)(i, s), s.vent[1] and (s.folder / autopilot.STOP).touch()))
+    check("  stopped with the vent open: shut first", not s.guard_on and s.vents and not any(s.vent) and s.guard.over == "stopped", s.vents)
+    s, log = run(700, at(300, lambda s: setattr(s, "vent", [True, False, False])), setup=lambda s: s.water.__setitem__(0, 39000.0))
+    check("  a vent that you opened is yours", not s.vents)
+
+
 def crashes():
     s, log = run(900, at(300, lambda s: setattr(s, "pilot_on", False)), speed=4)
     check("autopilot crashes at 4x: the guard goes to 1x and keeps watching", s.speed == 1 and s.guard_on and not s.tripped and log.said("AUTOPILOT_IS_SILENT"), spread(s, 300))
@@ -569,7 +603,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("rods_by_factor",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("steam_pressure",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("rods_by_factor",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
