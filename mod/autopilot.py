@@ -197,6 +197,14 @@ class Trend:
         spread = sum((t - middle) ** 2 for t, _ in rows)
         return sum((t - middle) * (v - average) for t, v in rows) / spread if spread else None
 
+    def net(self, key, seconds):
+        """How far it went over the last seconds: the median of the last quarter less that of the first. None if they aren't covered yet."""
+        if not self.rows or self.rows[-1][0] - self.rows[0][0] < seconds * 0.9:
+            return None
+        now = self.rows[-1][0]
+        first, last = ([v[key] for t, v in self.rows if low <= now - t <= high and v.get(key) is not None] for low, high in ((seconds * 0.75, seconds), (0, seconds * 0.25)))
+        return statistics.median(last) - statistics.median(first) if first and last else None
+
 
 def read_json(path):
     try:
@@ -595,17 +603,19 @@ class Autopilot:
             self.factor_before = None
             if abs(by) >= 0.03 and (before - factor) / by > 0:
                 self.rod_worth = clamp((before - factor) / by, 0.5, 6)
-        quick, rate, warmer = self.trend.rate("core", 20), self.trend.rate("core", 40), EDGE_RISES * (core - 311)
+        warmer = EDGE_RISES * (core - 311)
         if self.factor_at is None or abs(factor - self.factor_at[1]) > 0.05:
             self.factor_at = self.now, factor  # something else than fuel use changed it, or it's time to look again
-        if None not in (quick, rate) and not hold_back:
+        if not hold_back:
             here, (low, high) = factor - warmer, self.edges
             alike = min(since, self.now - self.factor_at[0])  # how long the core has had this factor
-            if alike > 40 and quick < -0.012 and here < high or alike > 70 and rate < -0.008 and here < high:
+            # At least half a degree: the reading wobbles in steps of up to 0.2, and one of those once passed for a climb.
+            moves = next((by for by in (self.trend.net("core", span) for span, wait in ((20, 40), (40, 60), (100, 120)) if alike > wait) if by is not None and abs(by) > 0.5), 0)
+            if moves < 0 and here < high:
                 low = max(low, here)
-            elif alike > 40 and quick > 0.012 and here > low or alike > 70 and rate > 0.008 and here > low:
+            elif moves > 0 and here > low:
                 high = min(high, here)
-            elif alike > 70 and max(abs(rate), abs(quick)) < 0.003:
+            elif alike > 40 and abs(self.trend.net("core", 30) or 0) < 0.25:
                 low, high = min(low, here), max(high, here)
             low, high = clamp(low, SAGS - 0.2, SAGS + 0.2), clamp(high, CLIMBS - 0.2, CLIMBS + 0.2)
             if high - low >= 0.15 and [low, high] != self.edges:
@@ -640,14 +650,16 @@ class Autopilot:
             pace = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
             if self.travel < 0 and "core_temp" in self.changed():  # on purpose, for an efficiency target
                 pace = min(pace, -0.03)
-            still = since > 45 and abs(self.trend.rate("core", 40) or 0) < 0.008  # then this core's edge is further out than it knows
+            still = since > 45 and abs(self.trend.net("core", 40) or 0) < 0.35  # then this core's edge is further out than it knows
             to = (min(low, factor) if still else low) + min(pace, -0.01) / 0.2 if self.travel < 0 else (max(high, factor) if still else high) + max(pace, 0.02) / 0.6
             wait, why = 45, f"target {aim:g}"
-            if (factor - to) * self.travel > 0 and rate * self.travel < 0.02:
-                return  # already further out than that, and the core isn't fast
+            if (factor - to) * self.travel > 0 and rate * self.travel < 2 * max(abs(pace), 0.02):
+                return  # already further than that, and the core isn't too fast
         by = round(clamp((factor - to) / self.rod_worth, -0.3, 0.3), 2)
         if since < wait or not c.arrived or abs(factor - to) < 0.03 or not by:
             return
+        if not self.travel and (by > 0 or speed == 1 and not hold_back):  # an edge that was learned too narrow is tried again, a little at a time
+            self.edges = [e + 0.1 * (usual - e) if (usual - e) * side > 0 else e for e, usual, side in zip(self.edges, (SAGS, CLIMBS), (-1, 1))]
         if by < 0:
             if hold_back:
                 return
