@@ -4,7 +4,7 @@ The plant is fitted loosely to readings from December 24 to 26: steam flow is ab
 about 6 MW, one percent of bypass changes the pressure by 0.15 to 0.46 bar a minute, the feed pump brings CAPACITY x speed / 100 litres a second,
 and operational ejector 16 holds the tank. The rods were about a hundred times stronger on one plant than on another, so runs are repeated from weak to strong.
 """
-import concurrent.futures, contextlib, io, json, pathlib, tempfile
+import random, concurrent.futures, contextlib, io, json, pathlib, tempfile
 import autoguard, autopilot, nuc
 from autopilot import BYPASS, EJECTOR, FEED, PUMP, RODS, SPEED, VALVE
 
@@ -34,6 +34,7 @@ class Sim:
         self.bank, self.capacity, self.demand = 36.0, 818.0, 46.0
         self.power = self.power0
         self.over, self.lose, self.down, self.linked = {}, [], False, False
+        self.rod_factor, self.factor0, self.edge_shift, self.drift, self.poison = None, 3.2, 0.0, 0.0, 0.0
         self.sent, self.mods, self.rows, self.mod_works, self.stamp0 = [], [], [], True, 600.0
 
     def flow_of(self, i): return (self.now[VALVE.format(i)] + self.now[BYPASS.format(i)]) / 2 * self.steam[i] / 66
@@ -65,10 +66,22 @@ class Sim:
             self.water[i] += (self.now[FEED.format(i)] * self.size[i] / 100 - self.flow[i]) * 1.5 * dt
             torque = self.now[VALVE.format(i)] * self.steam[i] / 66
             if torque < 1.5: self.rpm[i] = max(0.0, self.rpm[i] - 8 * dt)
+        before = self.core
         self.core += (self.power - taken) * 0.012 * dt
+        if self.rod_factor: self.stands_still(dt, before)
         self.tank = max(0.0, min(2000.0, self.tank + 4.7 * (self.now[EJECTOR] - 16) / 60 * dt))
         surplus = max(0.0, sum(self.mw(i) for i in range(3)) - self.demand)
         self.bank += (26 + surplus * 0.046 - self.bank) * dt / 40
+
+    def factor(self): return self.factor0 + (66 - self.now[RODS]) * self.rod_factor
+
+    def stands_still(self, dt, before):
+        """Without xenon: the core only moves while CORE_FACTOR is outside two edges. Fitted to a flight on 2026-12-27."""
+        self.factor0 -= 0.105 / 600 * dt  # fuel use
+        low, high = (edge + self.edge_shift + rise * (before - 311) for edge, rise in ((2.97, 0.02), (3.32, 0.012)))
+        f = self.factor()
+        self.drift += ((0.5 * (f - high) if f > high else 0.2 * (f - low) if f < low else 0) - self.drift) * dt / 8
+        self.core = before + self.drift * dt
 
     def post(self, name, value):
         assert name in autopilot.COMMANDS and self.speed, name
@@ -99,6 +112,7 @@ class Sim:
             values = dict(water=self.water[i], steam=self.steam[i], feed_size=self.size[i], valve=self.now[VALVE.format(i)], bypass=self.now[BYPASS.format(i)], feed=self.want[FEED.format(i)],
                           feed_speed=self.now[FEED.format(i)], evaporated=self.flow[i], core_pump_size=self.pump_size, core_pump=self.now[PUMP.format(i)], core_pump_order=self.want[PUMP.format(i)], rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
             r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()})
+        if self.rod_factor: r.update(CORE_FACTOR=self.factor(), CORE_FACTOR_CHANGE=2.9, CORE_XENON_CUMULATIVE=self.poison, CORE_TEMP=self.core + random.uniform(-0.1, 0.1))
         return {**r, **self.over}
 
 
@@ -422,6 +436,39 @@ def fast_forward():
     check("without the target your own 4x is left alone", s.speed == 4 and not s.mods)
 
 
+def rods_by_factor():
+    def fly(rod_factor, shift, do=lambda i, s: None, seconds=7000, speed=4):
+        speeds = []
+        def setup(s): s.rod_factor, s.edge_shift, s.core = rod_factor, shift, 312.0
+        def event(i, s):
+            if i == 100: set_target(s, speed=speed or "off", core_temp=312)
+            do(i, s)
+            speeds.append(s.speed)
+        random.seed(1)
+        s, log = run(seconds, event, setup=setup)
+        return s, log, speeds
+    def new_targets(i, s):
+        if i == 2500: set_target(s, core_temp=318)
+        if i == 4500: set_target(s, core_temp=310)
+    for rod_factor, shift in ((1.1, 0.0), (3.3, 0.0), (1.1, 0.1), (2.0, -0.1)):
+        s, log, speeds = fly(rod_factor, shift, new_targets)
+        core, pace = column(s, 0), lambda a, b: sum(speeds[a:b]) / (b - a)
+        check(f"core factor, {rod_factor} a point, edges {shift:+}: long stretches at 4x, no overshoot", min(pace(300, 2500), pace(3300, 4500), pace(5700, 7000)) > (2.5 if shift else 3.2) and
+              310 < min(core[:2500]) and max(core) < 319.5 and abs(core[4499] - 318) < 1.6 and abs(core[-1] - 310) < 1.6 and min(core) > 308 and not s.tripped,
+              ([round(pace(a, b), 2) for a, b in ((300, 2500), (3300, 4500), (5700, 7000))], round(min(core), 1), round(max(core), 1), round(s.pilot.rod_worth, 2), [round(e, 2) for e in s.pilot.edges]))
+        check("  rods out at 1x only", not [1 for x, y in zip([x for x in s.sent if x[1] == RODS], [x for x in s.sent if x[1] == RODS][1:]) if y[2] < x[2] and y[3] > 1])
+    for jump in (0.8, -0.8):
+        s, log, speeds = fly(1.1, 0.0, lambda i, s: setattr(s, "factor0", s.factor0 + jump) if i == 1000 else None, seconds=4500)
+        check(f"  the factor jumps by {jump:+}: caught, and fast again", not s.tripped and 305 < min(column(s, 0)) and max(column(s, 0)) < 323 and sum(speeds[2000:]) / 2500 > 3, (round(sum(speeds[2000:]) / 2500, 2), spread(s, 300)))
+    s, log, speeds = fly(1.1, 0.0, speed=None)
+    check("  at 1x without fast forward it holds too", max(column(s, 0)) - min(column(s, 0)) < 2 and set(speeds) == {1}, spread(s, 300))
+    s, log, speeds = fly(1.1, 0.0, lambda i, s: setattr(s, "poison", 0.1) if i == 2000 else None, seconds=5000)
+    check("  with xenon it steers by temperature again", s.pilot.band is None and 308 < min(column(s, 0)) and max(column(s, 0)) < 318 and not s.tripped, spread(s, 300))
+    s, log, speeds = fly(1.1, 0.0, lambda i, s: s.over.update(ALARMS_ACTIVE="NEW") if i == 1500 else None, seconds=4000)
+    out = [y for x, y in zip([x for x in s.sent if x[1] == RODS], [x for x in s.sent if x[1] == RODS][1:]) if y[2] < x[2]]
+    check("  with a new alarm the rods don't come out", s.speed == 1 and (not out or out[-1][0] < 1500 * 4) and not [d for k, d in log.rows if k == "RODS_AT_MY_LIMIT"])
+
+
 def pumps_and_efficiency():
     s, log = run(900)
     check("the core pumps stay where they were unless you ask", not [1 for x in s.sent if "CORE" in x[1]] and s.pilot.targets["efficiency"] == "off" and abs(s.pilot.efficiency_now - 4.5) < 0.6, s.pilot.efficiency_now)
@@ -517,7 +564,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("rods_by_factor",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
