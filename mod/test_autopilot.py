@@ -34,7 +34,7 @@ class Sim:
         self.bank, self.capacity, self.demand = 36.0, 818.0, 46.0
         self.power = self.power0
         self.over, self.lose, self.down, self.linked = {}, [], False, False
-        self.rod_factor, self.factor0, self.edge_shift, self.drift, self.poison = None, 3.2, 0.0, 0.0, 0.0
+        self.rod_factor, self.factor0, self.edge_shift, self.drift, self.poison, self.wobble = None, 3.2, 0.0, 0.0, 0.0, 0.0
         self.sent, self.mods, self.rows, self.mod_works, self.stamp0 = [], [], [], True, 600.0
 
     def flow_of(self, i): return (self.now[VALVE.format(i)] + self.now[BYPASS.format(i)]) / 2 * self.steam[i] / 66
@@ -112,7 +112,8 @@ class Sim:
             values = dict(water=self.water[i], steam=self.steam[i], feed_size=self.size[i], valve=self.now[VALVE.format(i)], bypass=self.now[BYPASS.format(i)], feed=self.want[FEED.format(i)],
                           feed_speed=self.now[FEED.format(i)], evaporated=self.flow[i], core_pump_size=self.pump_size, core_pump=self.now[PUMP.format(i)], core_pump_order=self.want[PUMP.format(i)], rpm=self.rpm[i], kw=self.mw(i) * 1000, breaker=self.breaker[i])
             r.update({autopilot.LOOP[k].format(i): v for k, v in values.items()})
-        if self.rod_factor: r.update(CORE_FACTOR=self.factor(), CORE_FACTOR_CHANGE=2.9, CORE_XENON_CUMULATIVE=self.poison, CORE_TEMP=self.core + random.uniform(-0.1, 0.1))
+        if self.rod_factor and random.random() < 0.05: self.wobble = random.choice((-0.2, -0.1, 0.0, 0.1, 0.2))  # as on 2026-12-28: a step now and then
+        if self.rod_factor: r.update(CORE_FACTOR=self.factor(), CORE_FACTOR_CHANGE=2.9, CORE_XENON_CUMULATIVE=self.poison, CORE_TEMP=self.core + self.wobble)
         return {**r, **self.over}
 
 
@@ -453,10 +454,14 @@ def rods_by_factor():
     for rod_factor, shift in ((1.1, 0.0), (3.3, 0.0), (1.1, 0.1), (2.0, -0.1)):
         s, log, speeds = fly(rod_factor, shift, new_targets)
         core, pace = column(s, 0), lambda a, b: sum(speeds[a:b]) / (b - a)
-        check(f"core factor, {rod_factor} a point, edges {shift:+}: long stretches at 4x, no overshoot", min(pace(300, 2500), pace(3300, 4500), pace(5700, 7000)) > (2.5 if shift else 3.2) and
+        check(f"core factor, {rod_factor} a point, edges {shift:+}: long stretches at 4x, no overshoot", min(pace(300, 2500), pace(3300, 4500), pace(5700, 7000)) > 3 and
               310 < min(core[:2500]) and max(core) < 319.5 and abs(core[4499] - 318) < 1.6 and abs(core[-1] - 310) < 1.6 and min(core) > 308 and not s.tripped,
               ([round(pace(a, b), 2) for a, b in ((300, 2500), (3300, 4500), (5700, 7000))], round(min(core), 1), round(max(core), 1), round(s.pilot.rod_worth, 2), [round(e, 2) for e in s.pilot.edges]))
         check("  rods out at 1x only", not [1 for x, y in zip([x for x in s.sent if x[1] == RODS], [x for x in s.sent if x[1] == RODS][1:]) if y[2] < x[2] and y[3] > 1])
+    s, log, speeds = fly(1.1, 0.0, seconds=9000)
+    check("  a reading that wobbles doesn't move the edges", not log.said("core_factor_edges") and sum(speeds[1000:]) / 8000 > 3.3, round(sum(speeds[1000:]) / 8000, 2))
+    s, log, speeds = fly(1.1, 0.0, lambda i, s: setattr(s.pilot, "edges", [2.97, 3.12]) if i == 1000 else None, seconds=9000)
+    check("  an edge learned too narrow widens again", s.pilot.edges[1] > 3.25, [round(e, 2) for e in s.pilot.edges])
     for jump in (0.8, -0.8):
         s, log, speeds = fly(1.1, 0.0, lambda i, s: setattr(s, "factor0", s.factor0 + jump) if i == 1000 else None, seconds=4500)
         check(f"  the factor jumps by {jump:+}: caught, and fast again", not s.tripped and 305 < min(column(s, 0)) and max(column(s, 0)) < 323 and sum(speeds[2000:]) / 2500 > 3, (round(sum(speeds[2000:]) / 2500, 2), spread(s, 300)))
