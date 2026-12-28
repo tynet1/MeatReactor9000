@@ -54,7 +54,7 @@ FEED_GAIN = 1.5  # the water gains this much more than the pump brings, because 
 BYPASS_GAIN = 0.008  # bar per second for one percent. Measured 0.003 to 0.008; the strongest, so that it never overcorrects
 # Without xenon the core stands still while CORE_FACTOR is between two edges, and jumps by several degrees past them. Read from six
 # recordings of five plants on 2026-12-28: the edges at 311 C, and how much they rise per degree. With xenon the factor was 32 to 190.
-SAGS, CLIMBS, EDGE_RISES = 2.97, 3.32, 0.012
+SAGS, CLIMBS, EDGE_RISES = 2.97, 3.30, 0.012
 FURTHER_OUT = 3.0  # the rods may go this much further out than where they were when it took them
 VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
@@ -625,7 +625,7 @@ class Autopilot:
             if since > 10:
                 self.move_rods(c, 0.5 if core > CORE_HOT else round(clamp((factor - low) / self.rod_worth, 0.1, 0.5), 2), rate, 0, f"core {core:.1f} C, rising {rate * 60:.1f} a minute")
             return
-        inside = low + 0.75 * width  # it falls by 0.1 an hour of the game's clock while the rods stand still
+        inside = low + 0.7 * width  # it falls by 0.1 an hour of the game's clock while the rods stand still
         if self.travel and self.travel * (aim - core - (15 * rate if abs(rate) > 0.005 else 0)) < 0.3:
             self.travel = 0  # there, or it gets there by itself
         elif not self.travel and abs(aim - core) > (1.5 if speed > 1 else 1.3):
@@ -633,9 +633,9 @@ class Autopilot:
         if not self.travel:
             if since > 70 and abs(rate) < 0.003 and low < factor < high:
                 self.rod_limit = min(self.rod_limit, c.order - FURTHER_OUT)  # this place is safe, and the fuel burns: the rods have to follow
-            if low + (0.55 if fast and speed == 1 else 0.2) * width <= factor <= high:
+            if low + (0.5 if fast and speed == 1 else 0.2) * width <= factor <= high:
                 return
-            to, wait, why = inside, 20, "back between its edges"
+            to, wait, why = inside, 30, "back between its edges"
         else:
             pace = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
             if self.travel < 0 and "core_temp" in self.changed():  # on purpose, for an efficiency target
