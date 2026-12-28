@@ -6,7 +6,7 @@ and operational ejector 16 holds the tank. The rods were about a hundred times s
 """
 import concurrent.futures, contextlib, io, json, pathlib, tempfile
 import autoguard, autopilot, nuc
-from autopilot import BYPASS, EJECTOR, FEED, PUMP, RODS, VALVE
+from autopilot import BYPASS, EJECTOR, FEED, PUMP, RODS, SPEED, VALVE
 
 
 class Quiet:
@@ -83,7 +83,7 @@ class Sim:
     def mod(self, control, state, seconds):
         self.mods.append((control, state))
         if not self.mod_works: return
-        if control == "PLAYER/speed": self.speed = 1
+        if control == "PLAYER/speed": self.speed = {"NORMAL": 1, "FAST": 2, "FASTEST": 4}[state]
         if control.startswith("BREAKER"): self.breaker[int(control[-1]) - 1] = True
 
     def read(self, names=None):
@@ -108,7 +108,7 @@ def run(seconds, event=None, live=True, pilot=True, setup=None, **kw):
         s, log = Sim(pathlib.Path(d), **kw), Quiet()
         if setup: setup(s)
         clock = lambda: s.t
-        s.pilot, s.guard = autopilot.Autopilot(s, log, s.folder, live, clock), autoguard.Guard(s, log, s.folder, clock, threads=False)
+        s.pilot, s.guard = autopilot.Autopilot(s, log, s.folder, live, clock, threads=False), autoguard.Guard(s, log, s.folder, clock, threads=False)
         s.pilot_on, s.guard_on = pilot, live
         (s.folder / autopilot.ALIVE).write_text(str(s.t))  # as run() does before it starts the guard
         for i in range(int(seconds)):
@@ -384,6 +384,44 @@ def asks_for_1x():
     check("  and stops asking once the core is back", needs[-1] is None and abs(s.core - 320.5) < 2, (needs[-1], round(s.core, 1)))
 
 
+def fast_forward():
+    def fly(do, seconds=2400, **kw):
+        speeds, waits = [], []
+        def event(i, s):
+            if i == 200: set_target(s, speed=4)
+            do(i, s)
+            speeds.append(s.speed); waits.append(s.pilot.pace_waits)
+        s, log = run(seconds, event, **kw)
+        return s, log, speeds, waits
+    out_fast = lambda s: [x for x, y in zip([x for x in s.sent if x[1] == RODS], [x for x in s.sent if x[1] == RODS][1:]) if y[2] < x[2] and y[3] > 1]
+    for worth in (5.0, 80.0):
+        s, log, speeds, waits = fly(lambda i, s: None, worth=worth)
+        check(f"fast forward, rods worth {worth}: mostly 4x on a steady plant", speeds[190] == 1 and speeds[400:].count(4) > 0.7 * len(speeds[400:]) and not s.tripped and SPEED not in s.pilot.free, (round(speeds[400:].count(4) / len(speeds[400:]), 2), spread(s, 300)))
+        s, log, speeds, waits = fly(lambda i, s: setattr(s, "xenon", min(max(0.0, (i - 300) / 40), 60.0 if worth > 50 else 14.0)), worth=worth, seconds=3000)
+        check("  a core that keeps cooling: back to 1x for the rods, then on", 4 in speeds[600:] and 1 in speeds[600:] and not out_fast(s) and min(column(s, 0)) > 313 and max(column(s, 0)) < 324 and not s.tripped, (round(speeds[400:].count(4) / len(speeds[400:]), 2), spread(s, 300), [d["why"] for d in log.said("BACK_TO_1X")][:3]))
+    s, log, speeds, waits = fly(lambda i, s: s.over.update(ALARMS_ACTIVE="NEW") if i == 900 else None)
+    check("a new alarm: 1x within 5 seconds, and it stays there", speeds[899] == 4 and set(speeds[905:]) == {1} and "alarm" in waits[-1], waits[-1])
+    s, log, speeds, waits = fly(lambda i, s: set_target(s, core_temp=322) if i == 900 else None, seconds=4000)
+    check("a new core target is reached at 1x first", 1 in speeds[900:960] and speeds[-1] == 4 and s.core > 320.5 and not out_fast(s), [d["why"] for d in log.said("BACK_TO_1X")])
+    s, log, speeds, waits = fly(lambda i, s: setattr(s, "speed", 1) if i == 900 else set_target(s, speed=2) if i == 1500 else None)
+    check("you set 1x yourself: it stays until you set the target again, now 2x", speeds[899] == 4 and set(speeds[900:1500]) == {1} and speeds[-1] == 2, sorted(set(speeds[1500:])))
+    s, log, speeds, waits = fly(lambda i, s: setattr(s, "speed", 0 if i < 950 else 1) if i in (900, 950) else None)
+    check("a pause is not a change of yours", SPEED not in s.pilot.free and speeds[-1] == 4)
+    s, log, speeds, waits = fly(lambda i, s: set_target(s, speed="off") if i == 900 else None)
+    check("off: back to 1x", speeds[899] == 4 and set(speeds[910:]) == {1})
+    s, log, speeds, waits = fly(lambda i, s: (s.folder / autopilot.STOP).touch() if i == 900 else None, seconds=1000)
+    check("stopped at 4x: it leaves the plant at 1x", speeds[899] == 4 and speeds[-1] == 1 and not s.pilot_on)
+    s, log, speeds, waits = fly(lambda i, s: setattr(s, "pilot_on", False) if i == 900 else None, seconds=1000)
+    check("crashed at 4x: the guard sets 1x", speeds[899] == 4 and speeds[-1] == 1)
+    s, log, speeds, waits = fly(lambda i, s: set_target(s, efficiency=6) if i == 900 else None, seconds=6000)
+    first = next((i for i in range(960, 6000) if speeds[i] == 4), None)
+    check("an efficiency target works at 1x, then it goes on fast", 1 in speeds[900:960] and first and s.pilot.efficiency_now > 4 and speeds[-600:].count(4) > 300, (first, s.pilot.efficiency_now, waits[-1]))
+    s, log, speeds, waits = fly(lambda i, s: setattr(s, "mod_works", False) if i == 10 else None, seconds=900)
+    check("the mod doesn't answer: no harm, and it tries once a minute", set(speeds) == {1} and 5 < len(s.mods) < 14, len(s.mods))
+    s, log = run(900, at(200, lambda s: setattr(s, "speed", 4)))
+    check("without the target your own 4x is left alone", s.speed == 4 and not s.mods)
+
+
 def pumps_and_efficiency():
     s, log = run(900)
     check("the core pumps stay where they were unless you ask", not [1 for x in s.sent if "CORE" in x[1]] and s.pilot.targets["efficiency"] == "off" and abs(s.pilot.efficiency_now - 4.5) < 0.6, s.pilot.efficiency_now)
@@ -479,7 +517,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:

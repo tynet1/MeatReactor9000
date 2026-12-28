@@ -18,24 +18,26 @@
     tank        operational ejector                 700 to 1800
     pumps       core (primary) pump, per loop       15 to 100 %, in slow steps at 1x
     efficiency  all of them but the water and tank  3 to 35 %, or off (the start setting). Electric power for the reactor's heat, see README.md
+    speed       the game speed                      2 or 4, the fastest it may go while the plant is steady, or off (the start setting)
 
 Without a target it holds what it finds when it starts. It doesn't start a plant: drive.py and fast.py do that.
 Move a control yourself and it lets go of that control only. Dials that are linked at the panel, or stand alike, are turned together. Rods come out at 1x only, 0.5 at most at a time.
 """
-import collections, json, os, statistics, subprocess, sys, time, urllib.parse
+import collections, json, os, statistics, subprocess, sys, threading, time, urllib.parse
 import nuc, pilot
 from nuc import is_true, num
 
 FOLDER = nuc.ROOT / "autopilot"
 TARGETS, STOP, ALIVE, GUARD_ALIVE, TRIP, SLOW, STATUS, OVER = "targets.json", "stop", "alive", "guard-alive", "tripped", "slow-down", "status.json", "over"
 WATCHING, LAST = "watching", "last"  # for the panel in the game: a sign of life without --live, and how the last run went
-RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800), "pumps": (15, 100), "efficiency": (3, 35)}
+RANGES = {"core_temp": (290, 350), "steam": (45, 85), "water": (30000, 39000), "power": (15, 400), "tank": (700, 1800), "pumps": (15, 100), "efficiency": (3, 35), "speed": (2, 4)}
 PER_LOOP = ("steam", "water", "pumps")
 LOOPS = (0, 1, 2)
 
 RODS, EJECTOR = "RODS_ALL_POS_ORDERED", "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE"
 BYPASS, VALVE, FEED = "STEAM_TURBINE_{}_BYPASS_ORDERED", "MSCV_{}_OPENING_ORDERED", "COOLANT_SEC_CIRCULATION_PUMP_{}_ORDERED_SPEED"
 PUMP = "COOLANT_CORE_CIRCULATION_PUMP_{}_ORDERED_SPEED"
+SPEED, SPEEDS = "PLAYER/speed", {1: "NORMAL", 2: "FAST", 4: "FASTEST"}  # the mod turns it, not the webserver
 COMMANDS = {RODS, EJECTOR, *(n.format(i) for n in (BYPASS, VALVE, FEED, PUMP) for i in LOOPS), *(f"ROD_BANK_POS_{i}_ORDERED" for i in range(9))}
 
 NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_FUEL_AVG_TEMPERATURE CORE_FACTOR COOLANT_CORE_FLOW_OUT CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
@@ -230,12 +232,14 @@ def parse_target(name, value):
     v, (low, high) = num(value), RANGES[base]
     if v is None or not low <= v <= high:
         raise ValueError(f"{base} goes from {low} to {high}{', or demand, or hold' if base == 'power' else ''}, or off")
+    if base == "speed" and v not in SPEEDS:
+        raise ValueError("speed is 2 or 4, or off")
     return name, v
 
 
 class Autopilot:
-    def __init__(self, plant, log, folder, live=False, wall=time.time):
-        self.plant, self.log, self.folder, self.live, self.wall = plant, log, folder, live, wall
+    def __init__(self, plant, log, folder, live=False, wall=time.time, threads=True):
+        self.plant, self.log, self.folder, self.live, self.wall, self.threads = plant, log, folder, live, wall, threads
         self.trend, self.saves = Trend(), SaveWatch()
         self.now, self.last_wall = 0.0, None  # plant seconds since it started
         self.controls = {}
@@ -253,7 +257,10 @@ class Autopilot:
         self.alarms_at_start = None
         self.guard_seen = wall()
         self.core_pumps = None
-        self.efficiency_now = None
+        self.efficiency_now, self.efficiencies, self.there = None, collections.deque(), False
+        self.speed_seen, self.speed_asked, self.sped = None, None, False  # last reading; (speed, when) of our own request; whether we made it fast
+        self.steady_since, self.next_speed = None, 0.0
+        self.pace_waits = None  # why it doesn't go faster now
         self.before = None  # your targets from before an efficiency target changed them
         self.fixed = set()  # the ones you set since, which it leaves alone
         self.stuck = None  # why efficiency can't rise further
@@ -273,6 +280,8 @@ class Autopilot:
 
     def end(self, why):
         self.ended = why
+        if self.sped and self.live and why != "another save was loaded":
+            self.change_speed(1, wait=True)  # nobody moves the rods from here on
         (self.folder / LAST).write_text(why)
         self.log.write("ENDED", why=why, note="the plant keeps its last settings; stay at 1x until you have it")
         return False
@@ -380,7 +389,7 @@ class Autopilot:
                 self.rod_limit, self.rod_move = None, None
             self.log.write("target", name=name, value=value)
         held = {"core_temp": num(r.get("CORE_TEMP")), "tank": 1250.0,
-                "power": "hold", "efficiency": "off"}
+                "power": "hold", "efficiency": "off", "speed": "off"}
         held.update({f"{k}.{i + 1}": x[k] for i, x in loops.items() if x["running"] for k in ("steam", "water")})
         # Players run some core pumps slower than it would, so those are left alone.
         held.update({f"pumps.{i + 1}": x["core_pump_order"] if x["core_pump_order"] >= RANGES["pumps"][0] else "off" for i, x in loops.items() if x["running"] and x["core_pump_order"] is not None})
@@ -410,7 +419,7 @@ class Autopilot:
         base, _, which = key.partition(".")
         if base in PER_LOOP:
             return [{"steam": BYPASS, "water": FEED, "pumps": PUMP}[base].format(int(which) - 1)]
-        return {"core_temp": [RODS], "tank": [EJECTOR], "power": [VALVE.format(i) for i in LOOPS], "efficiency": []}[base]
+        return {"core_temp": [RODS], "tank": [EJECTOR], "power": [VALVE.format(i) for i in LOOPS], "efficiency": [], "speed": [SPEED]}[base]
 
     def target(self, key):
         v = self.targets.get(key)
@@ -442,7 +451,7 @@ class Autopilot:
             return self.end("another save was loaded")
         speed = num(r.get("GAME_SIM_SPEED"))
         if not speed:
-            self.last_wall = None
+            self.last_wall = self.speed_seen = None
             return True  # paused: nothing changes and nothing may be sent
         self.now += min(t - self.last_wall, 5) * speed if self.last_wall is not None else 0
         self.last_wall = t
@@ -468,6 +477,7 @@ class Autopilot:
             self.efficiency(r, core, speed, running, hold_back)
             self.pumps(core, speed, running, hold_back)
         self.tank(r, tank, loops)
+        self.pace(r, core, speed, running, hold_back or tripped and "the guard shut the plant down")
         self.check_links(r)
         self.show(r, loops, core, tank, speed)
         return True
@@ -513,6 +523,8 @@ class Autopilot:
                 self.need = "go to 1x. The core is below its target, and the rods come out at 1x only"
             elif c.order - 0.02 < self.rod_limit - 1e-6:
                 self.need = "set the core target again, or lower it. The rods are at the autopilot's limit"
+        if self.fast_forward():
+            aim += 1  # the core often sags at 2x and 4x, where the rods can't come out
         since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
         if rate is None:
             return
@@ -788,7 +800,11 @@ class Autopilot:
         go in to hold the core. Once the pressure is at its limit, it changes other targets."""
         steam = sum(x["evaporated"] or 0 for x in loops.values())
         made = sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000
-        self.efficiency_now = round(min(100 * made / (HEAT * steam), 99.0), 1) if steam > 1 else None
+        if steam > 1:
+            self.efficiencies.append((self.now, min(100 * made / (HEAT * steam), 99.0)))
+        while self.efficiencies and self.now - self.efficiencies[0][0] > 30:  # it swings by 3 % on a steady plant
+            self.efficiencies.popleft()
+        self.efficiency_now = round(sum(v for _, v in self.efficiencies) / len(self.efficiencies), 1) if self.efficiencies else None
         goal = self.target("efficiency")
         if goal is not None and self.stuck and (self.efficiency_now or 0) < goal:
             self.need = self.need or self.stuck
@@ -808,7 +824,8 @@ class Autopilot:
         if goal is None or self.efficiency_now is None:
             self.doing = None
             return
-        if self.efficiency_now >= goal:
+        self.there = self.efficiency_now >= goal - (1.5 if self.there else 0)
+        if self.there:
             self.doing = "it is there"
             return
         if not self.ready("efficiency"):
@@ -817,6 +834,8 @@ class Autopilot:
         aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
         if aim is None or RODS in self.free:
             self.need = self.need or "give the autopilot the core temperature too. Efficiency needs the rods"
+            return
+        if speed > 1 and self.stuck:
             return
         if speed > 1:
             self.need = self.need or "go to 1x. Efficiency changes at 1x only"
@@ -900,6 +919,98 @@ class Autopilot:
         """The slowest this loop's core pump can run before the core gets less coolant."""
         return min(100, int(FLOW_MOST * 100 / (x["core_pump_size"] or 1000)) + 2)
 
+    # --- fast forward
+
+    def fast_forward(self):
+        return self.target("speed") if self.live and SPEED not in self.free else None
+
+    def change_speed(self, to, wait=False):
+        def ask():
+            try:
+                self.plant.mod(SPEED, SPEEDS[to], 5)
+            except Exception as e:
+                self.log.write("speed_request_failed", error=f"{type(e).__name__}: {e}")
+        self.speed_asked = (to, self.wall())
+        if wait or not self.threads:
+            ask()
+        else:
+            threading.Thread(target=ask, daemon=True).start()
+
+    def pace(self, r, core, speed, loops, trouble):
+        """Speeds the game up while the plant is steady, and goes back to 1x as soon as something needs it."""
+        t, before, self.speed_seen = self.wall(), self.speed_seen, speed
+        self.pace_waits = None
+        most = self.fast_forward()
+        ours = self.speed_asked and self.speed_asked[0] == speed and t - self.speed_asked[1] < 20
+        if speed == 1:
+            self.sped = False
+        elif ours:
+            self.sped = True
+        if most is None:
+            if self.sped and SPEED not in self.free:  # switched off: the rods come out at 1x only
+                self.slow_down(speed, "fast forward is off")
+            return
+        if before is not None and speed != before and not ours and not trouble:
+            self.sped = False
+            self.let_go(SPEED, f"it went to {speed:g}x, by you or by the game")
+            return
+        why = trouble or self.unsteady(r, core, loops, speed > 1)
+        if (self.need or "").startswith("go to 1x"):  # it does that itself
+            why, self.need = why or self.need.partition(". ")[2], None
+        if why:
+            self.steady_since = None
+            self.pace_waits = why[0].lower() + why[1:]
+            if speed > 1:
+                self.slow_down(speed, self.pace_waits)
+            return
+        if self.steady_since is None:
+            self.steady_since = t
+        if speed == most or t - self.steady_since < 20 or t < self.next_speed:
+            return
+        self.next_speed = t + 60  # if the game refuses it
+        self.log.write("FAST_FORWARD", now=speed, to=most)
+        self.recent.append(f"Game speed to {most:g}x")
+        self.change_speed(most)
+
+    def slow_down(self, speed, why):
+        """The guard does it, as it also does when this program is gone."""
+        if not self.speed_asked or self.speed_asked[0] != 1:
+            self.log.write("BACK_TO_1X", why=why)
+            self.recent.append(f"Back to 1x: {why}")
+        if speed > 1:
+            self.speed_asked = (1, self.wall())
+            (self.folder / SLOW).write_text(why)
+
+    def unsteady(self, r, core, loops, fast):
+        """What speaks against going fast, or None. Already fast, it takes a little more."""
+        aim, rate = self.target("core_temp"), self.trend.rate("core", 30)
+        if aim is None or RODS in self.free:
+            return "the rods are yours"
+        if rate is None or not core - aim < (4 if fast else 2.5) or not fast and core < aim - 1.4:
+            return "the core isn't at its target"
+        if abs(rate) > (0.05 if fast else 0.015):
+            return "the core isn't steady"
+        if not fast and self.rod_move and self.now - self.rod_move[0] < 60:
+            return "the rods just moved"
+        if self.now - self.grid_at < 300:
+            return "a turbine just changed"
+        goal = self.target("efficiency")
+        if goal is not None and not self.there and not self.stuck:
+            return "efficiency changes at 1x only"
+        if not fast and any(abs(self.target(f"pumps.{i + 1}") - x["core_pump_order"]) >= 0.6 for i, x in loops.items() if self.target(f"pumps.{i + 1}") is not None and x["core_pump_order"] is not None and PUMP.format(i) not in self.free) and not self.at_edge:
+            return "the core pumps change at 1x only"
+        for i, x in loops.items():
+            steam, water = self.trend.rate(f"steam{i}", 30), self.target(f"water.{i + 1}")
+            if steam is None or abs(steam) > (0.08 if fast else 0.03):
+                return "the steam isn't steady"
+            if x["water"] is None or water is not None and abs(x["water"] - water) > (3000 if fast else 1500) or x["water"] < 18000:
+                return "the water isn't at its target"
+            if x["on_grid"] and (x["rpm"] or 0) < 2990:
+                return "a turbine is slow"
+        if max((pilot.bank_temperatures(r.get("RESISTOR_BANKS_JSON")) or {"": 0}).values(), default=0) > (BANK_HOT if fast else BANK_WARM):
+            return "a resistor bank is hot"
+        return None
+
     def tank(self, r, tank, loops):
         aim, rate = self.target("tank"), self.trend.rate("tank", 45)
         spinning = any((x["rpm"] or 0) > 2900 for x in loops.values())  # this ejector runs on turbine steam
@@ -925,13 +1036,15 @@ class Autopilot:
         if self.wall() - self.said.get("state", -1e9) >= 30:
             self.said["state"] = self.wall()
             self.log.write("state", **state)
-        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "changed": self.changed(), "yours": self.free, "need": self.need, "doing": self.doing, "recent": list(self.recent), **state})
+        write_json(self.folder / STATUS, {"t": self.wall(), "live": self.live, "targets": self.targets, "changed": self.changed(), "yours": self.free, "need": self.need, "doing": self.doing, "waits": self.pace_waits if self.fast_forward() else None, "recent": list(self.recent), **state})
 
 
 def plain(name):
     """A control's name in words."""
     if name in (RODS, EJECTOR):
         return "rods" if name == RODS else "ejector"
+    if name == SPEED:
+        return "game speed"
     kind = "bypass" if "BYPASS" in name else "main valve" if "MSCV" in name else "core pump" if "CORE" in name else "feed pump"
     return f"{kind} {int(next(c for c in name if c.isdigit())) + 1}"
 
