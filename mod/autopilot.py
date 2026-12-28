@@ -40,7 +40,7 @@ PUMP = "COOLANT_CORE_CIRCULATION_PUMP_{}_ORDERED_SPEED"
 SPEED, SPEEDS = "PLAYER/speed", {1: "NORMAL", 2: "FAST", 4: "FASTEST"}  # the mod turns it, not the webserver
 COMMANDS = {RODS, EJECTOR, *(n.format(i) for n in (BYPASS, VALVE, FEED, PUMP) for i in LOOPS), *(f"ROD_BANK_POS_{i}_ORDERED" for i in range(9))}
 
-NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_FUEL_AVG_TEMPERATURE CORE_FACTOR COOLANT_CORE_FLOW_OUT CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
+NAMES = """GAME_SIM_SPEED TIME TIME_STAMP TIME_DAY ALARMS_ACTIVE CORE_TEMP CORE_FUEL_AVG_TEMPERATURE CORE_FACTOR CORE_FACTOR_CHANGE CORE_XENON_CUMULATIVE COOLANT_CORE_FLOW_OUT CORE_PRESSURE CORE_INTEGRITY CORE_STATE_CRITICALITY RODS_QUANTITY
 CONDENSER_PRESSURE VACUUM_RETENTION_TANK_VOLUME CONDENSER_VACUUM_PUMP_ACTIVE STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED POWER_DEMAND_MW
 RES_ABSORPTION_CAPACITY_MW RES_EFFECTIVELY_DERIVED_ENERGY_MW RESISTOR_BANKS_JSON""".split() + nuc.BANKS_ORDERED + nuc.BANKS_ACTUAL
 LOOP = {"water": "COOLANT_SEC_{}_LIQUID_VOLUME", "steam": "COOLANT_SEC_{}_PRESSURE", "valve": "MSCV_{}_OPENING_ACTUAL",
@@ -52,6 +52,9 @@ NAMES += [n.format(i) for i in LOOPS for n in LOOP.values()]
 
 FEED_GAIN = 1.5  # the water gains this much more than the pump brings, because colder water evaporates less
 BYPASS_GAIN = 0.008  # bar per second for one percent. Measured 0.003 to 0.008; the strongest, so that it never overcorrects
+# Without xenon the core stands still while CORE_FACTOR is between two edges, and jumps by several degrees past them. Read from six
+# recordings of five plants on 2026-12-28: the edges at 311 C, and how much they rise per degree. With xenon the factor was 32 to 190.
+SAGS, CLIMBS, EDGE_RISES = 2.97, 3.30, 0.012
 FURTHER_OUT = 3.0  # the rods may go this much further out than where they were when it took them
 VALVE_LEAST = 3  # percent. At 1 the turbine fell out of sync
 BANK_WARM, BANK_HOT, BANK_CUT, BANK_SHARE = 40.0, 45.0, 50.0, 0.4  # C to stop climbing, to back off, for the guard to step in, and the share of the listed capacity it will use
@@ -249,6 +252,11 @@ class Autopilot:
         self.median = Median()
         self.links = {}  # control that was moved -> (when, where it was)
         self.said, self.next = {}, {}
+        self.edges = [SAGS, CLIMBS]  # corrected by what this core does
+        self.rod_worth, self.factor_before = 3.3, None  # CORE_FACTOR per point of rod: 1.1 to 3.3 were seen, and the high one gives small steps
+        self.factor_at = None  # (since when, CORE_FACTOR)
+        self.travel = 0  # 1 while it warms the core to its target, -1 while it cools it
+        self.band = None  # (CORE_FACTOR, sags below, climbs above) now, or None if it says nothing on this plant
         self.rod_step, self.rod_move, self.rod_limit = 0.05, None, None  # small until it has seen what a step does
         self.weak = 0  # rod steps in a row that did little
         self.need = None  # what the player has to do, shown in the game
@@ -523,6 +531,8 @@ class Autopilot:
                 self.need = "go to 1x. The core is below its target, and the rods come out at 1x only"
             elif c.order - 0.02 < self.rod_limit - 1e-6:
                 self.need = "set the core target again, or lower it. The rods are at the autopilot's limit"
+        if self.learn_band(r, c, core, hold_back):
+            return self.rods_by_factor(c, core, aim, speed, hold_back)
         if self.fast_forward():
             aim += 1  # the core often sags at 2x and 4x, where the rods can't come out
         since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
@@ -573,9 +583,88 @@ class Autopilot:
         else:
             self.move_rods(c, -min(round(self.rod_step, 2), c.order - self.rod_limit), rate, off, why)
 
+    def learn_band(self, r, c, core, hold_back):
+        """Where CORE_FACTOR stands between the edges of this core, as (now, sags below, climbs above), or None."""
+        factor, change, xenon = (num(r.get(n)) for n in ("CORE_FACTOR", "CORE_FACTOR_CHANGE", "CORE_XENON_CUMULATIVE"))
+        self.band = None
+        if None in (factor, change, xenon) or xenon > 0 or change <= 0 or not 1.5 < factor < 6:
+            return None
+        since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
+        if self.factor_before and c.arrived and since >= 8:
+            before, by = self.factor_before
+            self.factor_before = None
+            if abs(by) >= 0.03 and (before - factor) / by > 0:
+                self.rod_worth = clamp((before - factor) / by, 0.5, 6)
+        quick, rate, warmer = self.trend.rate("core", 20), self.trend.rate("core", 40), EDGE_RISES * (core - 311)
+        if self.factor_at is None or abs(factor - self.factor_at[1]) > 0.05:
+            self.factor_at = self.now, factor  # something else than fuel use changed it, or it's time to look again
+        if None not in (quick, rate) and not hold_back:
+            here, (low, high) = factor - warmer, self.edges
+            alike = min(since, self.now - self.factor_at[0])  # how long the core has had this factor
+            if alike > 40 and quick < -0.012 and here < high or alike > 70 and rate < -0.008 and here < high:
+                low = max(low, here)
+            elif alike > 40 and quick > 0.012 and here > low or alike > 70 and rate > 0.008 and here > low:
+                high = min(high, here)
+            elif alike > 70 and max(abs(rate), abs(quick)) < 0.003:
+                low, high = min(low, here), max(high, here)
+            low, high = clamp(low, SAGS - 0.2, SAGS + 0.2), clamp(high, CLIMBS - 0.2, CLIMBS + 0.2)
+            if high - low >= 0.15 and [low, high] != self.edges:
+                self.edges = [low, high]
+                self.tell("core_factor_edges", every=120, sags=round(low, 3), climbs=round(high, 3), at_311_C=True)
+        self.band = factor, self.edges[0] + warmer, self.edges[1] + warmer
+        return self.band
+
+    def rods_by_factor(self, c, core, aim, speed, hold_back):
+        """Keeps CORE_FACTOR between the edges while the core is at its target, and just outside them to move the core."""
+        (factor, low, high), rate = self.band, self.trend.rate("core", 20)
+        since = self.now - (self.rod_move[0] if self.rod_move else -1e9)
+        if rate is None:
+            return
+        width, fast = high - low, self.fast_forward()
+        if core > CORE_HOT or rate > 0.3 and since > 10:
+            if since > 10:
+                self.move_rods(c, 0.5 if core > CORE_HOT else round(clamp((factor - low) / self.rod_worth, 0.1, 0.5), 2), rate, 0, f"core {core:.1f} C, rising {rate * 60:.1f} a minute")
+            return
+        inside = low + 0.7 * width  # it falls by 0.1 an hour of the game's clock while the rods stand still
+        if self.travel and self.travel * (aim - core - (15 * rate if abs(rate) > 0.005 else 0)) < 0.3:
+            self.travel = 0  # there, or it gets there by itself
+        elif not self.travel and abs(aim - core) > (1.5 if speed > 1 else 1.3):
+            self.travel = 1 if core < aim else -1
+        if not self.travel:
+            if since > 70 and abs(rate) < 0.003 and low < factor < high:
+                self.rod_limit = min(self.rod_limit, c.order - FURTHER_OUT)  # this place is safe, and the fuel burns: the rods have to follow
+            if low + (0.5 if fast and speed == 1 else 0.2) * width <= factor <= high:
+                return
+            to, wait, why = inside, 30, "back between its edges"
+        else:
+            pace = clamp((aim - core) / 150, -0.10, 0.05)  # C per second
+            if self.travel < 0 and "core_temp" in self.changed():  # on purpose, for an efficiency target
+                pace = min(pace, -0.03)
+            still = since > 45 and abs(self.trend.rate("core", 40) or 0) < 0.008  # then this core's edge is further out than it knows
+            to = (min(low, factor) if still else low) + min(pace, -0.01) / 0.2 if self.travel < 0 else (max(high, factor) if still else high) + max(pace, 0.02) / 0.6
+            wait, why = 45, f"target {aim:g}"
+            if (factor - to) * self.travel > 0 and rate * self.travel < 0.02:
+                return  # already further out than that, and the core isn't fast
+        by = round(clamp((factor - to) / self.rod_worth, -0.3, 0.3), 2)
+        if since < wait or not c.arrived or abs(factor - to) < 0.03 or not by:
+            return
+        if by < 0:
+            if hold_back:
+                return
+            if speed > 1:
+                if fast:
+                    self.need = "go to 1x. The core is about to cool, and the rods come out at 1x only"
+                return
+            if c.order - 0.02 < self.rod_limit - 1e-6:
+                self.tell("RODS_AT_MY_LIMIT", limit=round(self.rod_limit, 1), note="set core_temp again to allow more, or lower it")
+                return
+            by = max(by, self.rod_limit - c.order)
+        self.move_rods(c, by, rate, 0, f"core {core:.1f} C, changing {rate * 60:+.1f} a minute, factor {factor:.2f} to {to:.2f}, {why}")
+
     def move_rods(self, c, by, rate, wanted, why):
         to = round(clamp(c.order + by, 0, 100), 2)
         if to != c.order:
+            self.factor_before = self.band and (self.band[0], to - c.order)
             self.move(c, to, c.order, why)
             self.rod_move = (self.now, rate, wanted, by)
 
@@ -990,8 +1079,12 @@ class Autopilot:
             return "the core isn't at its target"
         if abs(rate) > (0.05 if fast else 0.015):
             return "the core isn't steady"
-        if not fast and self.rod_move and self.now - self.rod_move[0] < 60:
+        if not fast and self.rod_move and self.now - self.rod_move[0] < (30 if self.band else 60):
             return "the rods just moved"
+        if not fast and self.band and self.travel:
+            return "the core isn't at its target"
+        if not fast and self.band and not 0.4 < (self.band[0] - self.band[1]) / (self.band[2] - self.band[1]) <= 1:
+            return "the rods make room first"
         if self.now - self.grid_at < 300:
             return "a turbine just changed"
         goal = self.target("efficiency")
@@ -1031,7 +1124,7 @@ class Autopilot:
             return
         self.said["status"] = self.wall()
         state = {"plant": r.get("TIME"), "speed": speed, "core": round(core, 1), "rods": min(nuc.banks(r) or [-1]), "tank": tank and round(tank),
-                 "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"), "efficiency": self.efficiency_now, "fuel": num(r.get("CORE_FUEL_AVG_TEMPERATURE")), "core_factor": num(r.get("CORE_FACTOR")), "core_flow": num(r.get("COOLANT_CORE_FLOW_OUT")),
+                 "mw": round(sum(x["kw"] or 0 for x in loops.values() if x["on_grid"]) / 1000, 1), "demand": r.get("POWER_DEMAND_MW"), "efficiency": self.efficiency_now, "fuel": num(r.get("CORE_FUEL_AVG_TEMPERATURE")), "core_factor": num(r.get("CORE_FACTOR")), "core_edges": self.band and [round(x, 3) for x in self.band[1:]], "core_flow": num(r.get("COOLANT_CORE_FLOW_OUT")),
                  "loops": {i + 1: {k: x[k] and round(x[k], 1) for k in ("steam", "water", "valve", "bypass", "feed", "core_pump_order", "evaporated")} for i, x in loops.items() if x["running"]}}
         if self.wall() - self.said.get("state", -1e9) >= 30:
             self.said["state"] = self.wall()
