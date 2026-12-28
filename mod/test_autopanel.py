@@ -13,7 +13,7 @@ def check(name, ok, show=""):
 
 
 STATE = {"live": True, "core": 325.4, "tank": 1100, "mw": 381.2, "yours": {}, "recent": ["Bypass 1 52 to 53"], "loops": {str(i): {"steam": 70.0 + i, "water": 32600.0, "core_pump_order": 100.0} for i in (1, 2, 3)},
-         "efficiency": 2.0, "targets": {"efficiency": "off", "core_temp": 325.0, "tank": 1250.0, "power": "hold", **{f"steam.{i}": 71.0 for i in (1, 2, 3)}, **{f"water.{i}": 30000 for i in (1, 2, 3)}, **{f"pumps.{i}": 100.0 for i in (1, 2, 3)}}}
+         "efficiency": 2.0, "targets": {"speed": "off", "efficiency": "off", "core_temp": 325.0, "tank": 1250.0, "power": "hold", **{f"steam.{i}": 71.0 for i in (1, 2, 3)}, **{f"water.{i}": 30000 for i in (1, 2, 3)}, **{f"pumps.{i}": 100.0 for i in (1, 2, 3)}}}
 
 with tempfile.TemporaryDirectory() as d:
     folder, box = pathlib.Path(d) / "auto", pathlib.Path(d) / "box"
@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory() as d:
     check("  what it needs from you is in the line at the top", "FLYING. Needs you: go to 1x" in head(), head())
     status(doing="cooling the core, next 317 C", efficiency=9.1, targets={**STATE["targets"], "efficiency": 30})
     check("  and what it does for the efficiency", "FLYING. Efficiency 9.1 of 30: cooling the core, next 317 C" in head(), head())
+    status(speed=1, waits="the rods just moved", targets={**STATE["targets"], "speed": 4})
+    check("  and why fast forward waits", "FLYING. Fast forward waits: the rods just moved" in head() and row("speed")[2:] == ["1", "4", "off,2,4", "2"], (head(), row("speed")))
     status()
     check("flying: every target has its row", "FLYING" in head() and all(row(k) for k in autopanel.CHOICES) and row("run")[4] == "stop")
     r = row("steam")

@@ -21,8 +21,8 @@ BOX = nuc.GAME_DIR / "BepInEx" / "AutopilotPanel"
 OLD = 10  # seconds after which a command no longer counts
 FRESH = 15
 CHOICES = {"core_temp": range(290, 351), "steam": range(45, 86), "water": range(30000, 39001, 500), "power": ("hold", "demand", *range(20, 401, 10)), "tank": range(700, 1801, 50),
-           "pumps": range(15, 101, 5), "efficiency": ("off", *range(3, 36))}
-LABELS = {"core_temp": "Core, C", "steam": "Steam, bar", "water": "Water, L", "power": "Power, MW", "tank": "Vacuum tank, L", "pumps": "Core pumps, %", "efficiency": "Efficiency, %"}
+           "pumps": range(15, 101, 5), "efficiency": ("off", *range(3, 36)), "speed": ("off", 2, 4)}
+LABELS = {"core_temp": "Core, C", "steam": "Steam, bar", "water": "Water, L", "power": "Power, MW", "tank": "Vacuum tank, L", "pumps": "Core pumps, %", "efficiency": "Efficiency, %", "speed": "Fast forward, x"}
 
 
 def nearest(options, value):
@@ -129,7 +129,8 @@ class Panel:
             autopilot.set_target(row, choice)
         except (ValueError, OSError) as e:
             return clean(e)
-        return f"{LABELS[row].split(',')[0]}: {'yours' if choice == 'off' else choice}"
+        off = "off" if row in ("efficiency", "speed") else "yours"
+        return f"{LABELS[row].split(',')[0]}: {off if choice == 'off' else choice}"
 
     def commands(self):
         for file in sorted(self.box.glob("command-*.txt")):
@@ -161,6 +162,8 @@ class Panel:
             head += f". Needs you: {status['need']}"
         elif mode == "flying" and status.get("doing"):
             head += f". Efficiency {status.get('efficiency') or 0:g} of {(status.get('targets') or {}).get('efficiency')}: {status['doing']}"
+        elif mode == "flying" and status.get("waits"):
+            head += f". Fast forward waits: {status['waits']}"
         elif startup.get("need"):
             head += f". Needs you: {startup['need']}"
         out = ["version=1", f"mode={mode}", f"head={clean(head)}"]
@@ -178,7 +181,7 @@ class Panel:
             loops = list((status.get("loops") or {}).values())
             each = lambda k, f: " / ".join(f.format(x[k]) if x.get(k) is not None else "?" for x in loops)
             now = {"core_temp": status.get("core"), "steam": each("steam", "{:.0f}"), "water": each("water", "{:.0f}"), "power": status.get("mw"), "tank": status.get("tank"),
-                   "pumps": each("core_pump_order", "{:.0f}"), "efficiency": "?" if status.get("efficiency") is None else f"about {status['efficiency']:g}"}
+                   "pumps": each("core_pump_order", "{:.0f}"), "efficiency": "?" if status.get("efficiency") is None else f"about {status['efficiency']:g}", "speed": f"{status.get('speed') or 1:g}"}
             for name, options in CHOICES.items():
                 keys = [k for k in status["targets"] if k.partition(".")[0] == name]
                 targets = list(dict.fromkeys(status["targets"][k] for k in keys))
@@ -186,13 +189,13 @@ class Panel:
                 controls = [c for k in keys for c in autopilot.Autopilot.governs(k)]
                 if not targets:
                     continue
-                shown = "off" if name == "efficiency" and targets == ["off"] else "yours" if targets == ["off"] or controls and len(yours) == len(controls) else " / ".join(t if isinstance(t, str) else f"{t:g}" for t in targets)
+                shown = "off" if name in ("efficiency", "speed") and targets == ["off"] else "yours" if targets == ["off"] or controls and len(yours) == len(controls) else " / ".join(t if isinstance(t, str) else f"{t:g}" for t in targets)
                 if set(keys) & set(status.get("changed", [])):
                     shown += " (auto)"
                 if yours and shown != "yours":
                     shown += " (some yours)"
                 values = [x[k] for x in loops for k in ["core_pump_order" if name == "pumps" else name] if x.get(k) is not None] if name in autopilot.PER_LOOP else []
-                first = next((t for t in targets if t != "off" or name == "efficiency"), sum(values) / len(values) if values else nuc.num(now[name]))  # yours: starts from the reading
+                first = next((t for t in targets if t != "off" or name in ("efficiency", "speed")), sum(values) / len(values) if values else nuc.num(now[name]))  # yours: starts from the reading
                 out.append(f"row={name}|{LABELS[name]}|{now[name]}|{shown}|{','.join(map(str, options))}|{nearest(options, first)}")
             out += [f"note={clean(x)}" for x in status.get("recent", [])[-5:]]
         return out
