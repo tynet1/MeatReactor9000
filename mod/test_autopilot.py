@@ -397,6 +397,19 @@ def steam_pressure():
     check("  a vent that you opened is yours", not s.vents)
 
 
+def rough_start():
+    """A flight that begins far from its targets, like the one on 2026-12-28: hot core, bypass shut, feed pump far too fast."""
+    def hot(s):
+        s.rod_factor, s.factor0, s.core, s.power = 1.1, 3.3, 342.0, 60.0
+        s.steam[2], s.water[2] = 82.0, 33800.0
+        s.now.update({VALVE.format(2): 8.0, BYPASS.format(2): 0.0, FEED.format(2): 73.0}); s.want.update(s.now)
+    random.seed(1)
+    s, log = run(1500, at(5, lambda s: set_target(s, core_temp=320, steam=80, water=30000)), setup=hot, loops=(2,))
+    steam, water = column(s, 1), column(s, 3)
+    check("starts far from its targets: steam and water settle soon and don't overshoot far", not s.tripped and not s.vents and max(steam) < 94 and min(steam) > 77 and all(abs(p - 80) < 3 for p in steam[300:]) and
+          max(water) < 36500 and all(abs(w - 30000) < 1500 for w in water[700:]), (round(max(steam), 1), round(min(steam), 1), round(max(water)), round(water[700])))
+
+
 def crashes():
     s, log = run(900, at(300, lambda s: setattr(s, "pilot_on", False)), speed=4)
     check("autopilot crashes at 4x: the guard goes to 1x and keeps watching", s.speed == 1 and s.guard_on and not s.tripped and log.said("AUTOPILOT_IS_SILENT"), spread(s, 300))
@@ -591,7 +604,7 @@ def commands():
         check(f"target {name} {value}: {'taken' if good else 'refused'}", ok == good)
     r = Sim(None).read()
     check("a running plant can be taken over", autopilot.not_ready(r) == [], autopilot.not_ready(r))
-    for name, change in (("cold core", {"CORE_TEMP": 100}), ("an almost empty steam generator", {"COOLANT_SEC_1_LIQUID_VOLUME": 19000}), ("nothing on the grid", {f"GENERATOR_{i}_BREAKER": True for i in range(3)}), ("a slow turbine", {"STEAM_TURBINE_1_RPM": 2000}), ("paused", {"GAME_SIM_SPEED": 0})):
+    for name, change in (("cold core", {"CORE_TEMP": 100}), ("an almost empty steam generator", {"COOLANT_SEC_1_LIQUID_VOLUME": 19000}), ("a steam generator near its limit", {"COOLANT_SEC_1_PRESSURE": 92}), ("nothing on the grid", {f"GENERATOR_{i}_BREAKER": True for i in range(3)}), ("a slow turbine", {"STEAM_TURBINE_1_RPM": 2000}), ("paused", {"GAME_SIM_SPEED": 0})):
         check(f"refuses: {name}", bool(autopilot.not_ready({**r, **change})), autopilot.not_ready({**r, **change}))
 
 
@@ -603,7 +616,7 @@ def group(job):
     return not failed, text.getvalue()
 
 
-JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("steam_pressure",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("rods_by_factor",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
+JOBS = [("holding", 1.0, 0.005), ("holding", 5.0, 0.01), ("holding", 25.0, 0.015), ("holding", 80.0, 0.01), ("bigger_pumps", 5.0), ("bigger_pumps", 80.0), ("bigger_pumps", 160.0), ("bigger_pumps", 200.0), ("balance",), ("your_hands",), ("a_loop_joins",), ("power_against_efficiency",), ("protection",), ("steam_pressure",), ("rough_start",), ("crashes",), ("asks_for_1x",), ("fast_forward",), ("rods_by_factor",), ("pumps_and_efficiency",), ("efficiency_changes_all", 4500, 5.0), ("efficiency_changes_all", 1000, 80.0), ("efficiency_on_one_loop",), ("commands",)]
 
 if __name__ == "__main__":
     with concurrent.futures.ProcessPoolExecutor(max_tasks_per_child=1) as pool:
