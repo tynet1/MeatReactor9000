@@ -51,6 +51,7 @@ LOOP = {"water": "COOLANT_SEC_{}_LIQUID_VOLUME", "steam": "COOLANT_SEC_{}_PRESSU
         "rpm": "STEAM_TURBINE_{}_RPM", "kw": "GENERATOR_{}_KW", "breaker": "GENERATOR_{}_BREAKER"}
 NAMES += [n.format(i) for i in LOOPS for n in (*LOOP.values(), VENT)]
 
+STEAM_START = 90.0  # bar. The guard vents at 95 and shuts down at 97
 FEED_GAIN = 1.5  # the water gains this much more than the pump brings, because colder water evaporates less
 BYPASS_GAIN = 0.008  # bar per second for one percent. Measured 0.003 to 0.008; the strongest, so that it never overcorrects
 # Without xenon the core stands still while CORE_FACTOR is between two edges, and jumps by several degrees past them. Read from six
@@ -264,6 +265,7 @@ class Autopilot:
         self.edges = [SAGS, CLIMBS]  # corrected by what this core does
         self.rod_worth, self.factor_before = 3.3, None  # CORE_FACTOR per point of rod: 1.1 to 3.3 were seen, and the high one gives small steps
         self.factor_at = None  # (since when, CORE_FACTOR)
+        self.running = 1
         self.travel = 0  # 1 while it warms the core to its target, -1 while it cools it
         self.band = None  # (CORE_FACTOR, sags below, climbs above) now, or None if it says nothing on this plant
         self.rod_step, self.rod_move, self.rod_limit = 0.05, None, None  # small until it has seen what a step does
@@ -486,6 +488,7 @@ class Autopilot:
         else:
             self.rods(r, core, speed, hold_back)
         running = {i: x for i, x in loops.items() if x["running"]}
+        self.running = len(running)
         self.dials(FEED, "feed", running, self.water)
         if not tripped:  # a slowing turbine is the guard's: steam once turned one again
             self.dials(BYPASS, "bypass", {i: x for i, x in running.items() if not (x["on_grid"] and (x["rpm"] or 0) < 2950)}, self.steam)
@@ -725,22 +728,31 @@ class Autopilot:
     def steam(self, i, x, c, all_alike=False):
         """The bypass setting that loop i wants, and why. With all_alike also when nothing needs doing, and with the wait after it."""
         aim, rate = self.target(f"steam.{i + 1}"), self.trend.rate(f"steam{i}", 30)
-        if rate is None or x["steam"] is None or not all_alike and not self.ready(f"steam{i}"):
+        if x["steam"] is None or not all_alike and not self.ready(f"steam{i}"):
             return None
         off = aim - x["steam"]
         urgent = x["steam"] > max(aim + 10, 88)
         want = clamp(off / 150, -0.04, 0.04)  # bar per second
+        quick, most, wait = self.trend.rate(f"steam{i}", 10), 5, 40
+        if quick is not None and (urgent or abs(off) > 3 and abs(quick - want) > 0.06):
+            # Steps of 5 let the steam run from 96 to 100 bar on 2026-12-28, and then back down to 75.
+            rate, most = quick, max(5, 15 / max(self.running, 1))  # less with more loops, because all of them cool one core
+            want = clamp(off / 100, -0.08, 0.08)
+        if rate is None:  # a flight begins, and this steam isn't in a hurry
+            return None
         step = (rate - want) / BYPASS_GAIN  # open, when it rises more than wanted
         if urgent:
-            step = 5
+            step = max(5, step)
         elif self.target("efficiency") and step > 0 and off > -2 * STEAM_ROOM and x["steam"] < max(aim, STEAM_MOST) + 4:
             step = 0  # efficiency() is closing them
         elif abs(off) < 1.5 and abs(rate) < 0.01 or abs(step) < 0.6 and not all_alike:
             step = 0
-        to = clamp(round(c.order) + round(clamp(step, -5, 5)), 0, 100)
+        to = clamp(round(c.order) + round(clamp(step, -most, most)), 0, 100)
+        if most > 5 or urgent:
+            wait = 8 + abs(to - c.order) / 1.3  # the bypass turns 1.3 a second, and then the rate of 10 s shows what it did
         if to == round(c.order) and step > 0 and off < -8:
             self.tell(f"BYPASS_{i + 1}_IS_FULLY_OPEN_and_steam_is_high", steam=round(x["steam"], 1))
-        why, wait = f"loop {i + 1} steam {x['steam']:.1f} bar, changing {rate * 60:+.1f} a minute, target {aim:g}", 8 if urgent else 40
+        why = f"loop {i + 1} steam {x['steam']:.1f} bar, changing {rate * 60:+.1f} a minute, target {aim:g}"
         if all_alike:
             return to, why, wait
         if to == round(c.order):
@@ -758,9 +770,11 @@ class Autopilot:
         if not all_alike and not self.ready(f"water{i}") or abs(x["feed_speed"] - c.order) > 1.5:  # still on its way
             return None
         off = aim - x["water"]
-        want = 0 if abs(off) < 300 else clamp((off - (300 if off > 0 else -300)) / 250, -6, 6)  # litres a second
+        want = 0 if abs(off) < 300 else clamp((off - (300 if off > 0 else -300)) / 250, -12, 6)  # litres a second. More feed is cold water for the core, less isn't
         step = (want - rate) / (FEED_GAIN * (x["feed_size"] or 100) / 100)
         most = (12 if x["water"] < 28000 else 5) * min(1, 60 / (x["feed_size"] or 60))  # set on a pump of 60; a bigger one brings more cold water a point
+        if rate - want > 10:  # a flight that began with the pump far too fast ended 10,000 L over its target
+            most = max(most, 15 * min(1, 60 / (x["feed_size"] or 60)))
         to = clamp(round(c.order + clamp(step, -most, most)), 1, 100)
         why = f"loop {i + 1} water {x['water']:.0f} L, changing {rate:+.1f} a second, target {aim:g}"
         if all_alike:
@@ -1186,6 +1200,8 @@ def not_ready(r):
     for i, x in enumerate(loops):
         if x["on_grid"] and (x["rpm"] or 0) < 2950:
             out.append(f"turbine {i + 1} is at {x['rpm']} rpm with its breaker closed: open the breaker and shut its main steam valve")
+        if x["running"] and (x["steam"] or 0) > STEAM_START:
+            out.append(f"steam generator {i + 1} is at {x['steam']:.0f} bar: open its bypass until it is under {STEAM_START:.0f}")
         if x["running"] and (x["water"] or 0) < 20000:
             out.append(f"steam generator {i + 1} holds {x['water']} L: raise its feed pump until it has 20000")
     return out
